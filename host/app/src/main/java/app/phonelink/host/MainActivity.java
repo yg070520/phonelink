@@ -6,9 +6,13 @@ import android.content.*;
 import android.graphics.Typeface;
 import android.text.InputType;
 import android.widget.*;
+import android.app.Activity;
+import android.media.projection.MediaProjectionManager;
 
 /** Thin local setup/status screen; no SMS contents or phone controls are exposed here. */
 public final class MainActivity extends Activity {
+    private static final int SCREEN_CAPTURE_REQUEST = 7311;
+    private static final String ACTION_SCREEN_PERMISSION = "app.phonelink.host.SCREEN_PERMISSION";
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView statuses;
     private EditText origin, hostId, token;
@@ -96,6 +100,15 @@ public final class MainActivity extends Activity {
 
         button(body, "停止托管", () -> stopService(new Intent(this, HostService.class)));
 
+        button(body, "授权只读屏幕投屏", () -> {
+            MediaProjectionManager projections = getSystemService(MediaProjectionManager.class);
+            if (projections == null) {
+                Toast.makeText(this, "当前设备不支持屏幕投屏", Toast.LENGTH_LONG).show();
+                return;
+            }
+            startActivityForResult(projections.createScreenCaptureIntent(), SCREEN_CAPTURE_REQUEST);
+        });
+
         TextView help = new TextView(this);
         help.setText("重启手机后：插 USB，在装有 adb 的电脑执行激活命令。已有配置会保留，托管自动连接，无需打开应用。激活后可拔线，运行不依赖 USB。\n\n请在系统设置中允许 PhoneLink 托管自启动与无限制后台运行。");
         help.setPadding(0, padding, 0, 0);
@@ -116,6 +129,21 @@ public final class MainActivity extends Activity {
         value.setMinHeight((int) (48 * getResources().getDisplayMetrics().density));
         value.setOnClickListener(view -> action.run());
         body.addView(value);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != SCREEN_CAPTURE_REQUEST) return;
+        if (resultCode != RESULT_OK || data == null) {
+            Toast.makeText(this, "已取消屏幕录制授权", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent intent = new Intent(ACTION_SCREEN_PERMISSION, null, this, HostService.class);
+        intent.putExtra("resultCode", resultCode);
+        intent.putExtra("data", data);
+        startForegroundService(intent);
+        Toast.makeText(this, "只读屏幕投屏已授权，可在主力机设置页查看", Toast.LENGTH_LONG).show();
     }
 
     @Override

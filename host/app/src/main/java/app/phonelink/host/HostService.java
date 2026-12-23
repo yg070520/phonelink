@@ -17,6 +17,7 @@ import java.util.concurrent.*;
 /** Foreground owner of outbound WSS (/ws/host), native WebRTC and the local shell Binder. */
 public final class HostService extends Service {
     private static final String ACTION_ALARM_RECONNECT = "app.phonelink.host.ALARM_RECONNECT";
+    private static final String ACTION_SCREEN_PERMISSION = "app.phonelink.host.SCREEN_PERMISSION";
     private static final long NETWORK_DEBOUNCE_MS = 400L;
     static volatile String bridgeState = "特权进程未运行（插 USB 执行激活命令）", connection = "未连接", media = "未连接";
     static volatile boolean running;
@@ -26,6 +27,8 @@ public final class HostService extends Service {
     private volatile IHostBridge bridge;
     private volatile WebSocket socket;
     private volatile HostRtc rtc;
+    private volatile HostScreenRtc screenRtc;
+    private volatile Intent screenPermissionData;
     private boolean stopped, binding;
     private int reconnectAttempt;
     private ConnectivityManager connectivityManager;
@@ -156,6 +159,10 @@ public final class HostService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int id) {
+        if (intent != null && ACTION_SCREEN_PERMISSION.equals(intent.getAction())) {
+            screenPermissionData = intent.getParcelableExtra("data");
+            refreshNotification();
+        }
         bindBridge();
         return START_STICKY;
     }
@@ -426,6 +433,9 @@ public final class HostService extends Service {
         HostRtc previous = rtc;
         rtc = null;
         if (previous != null) previous.close();
+        HostScreenRtc previousScreen = screenRtc;
+        screenRtc = null;
+        if (previousScreen != null) previousScreen.close();
         PhonePcm.clear();
         connection = "未连接";
         media = "未连接";
@@ -500,6 +510,43 @@ public final class HostService extends Service {
                     pendingIce.add(value.getJSONObject("candidate"));
                 }
                 return;
+            }
+            if (type.equals("screen")) {
+                String action = value.getString("action");
+                if (action.equals("stop")) {
+                    HostScreenRtc previous = screenRtc;
+                    screenRtc = null;
+                    if (previous != null) previous.close();
+                    return;
+                }
+                if (action.equals("candidate")) {
+                    if (screenRtc != null) screenRtc.candidate(value.getJSONObject("candidate"));
+                    return;
+                }
+                if (action.equals("offer")) {
+                    if (screenPermissionData == null) {
+                        send(HostRtc.json(
+                            "v", 2,
+                            "t", "screen_error",
+                            "message", "请先在托管机主界面授权只读屏幕录制"
+                        ));
+                        return;
+                    }
+                    HostScreenRtc next = screenRtc;
+                    if (next == null) {
+                        long epoch = generation;
+                        next = new HostScreenRtc(
+                            this,
+                            screenPermissionData,
+                            event -> { if (epoch == generation) send(event); },
+                            status -> { if (epoch == generation) media = status; }
+                        );
+                        screenRtc = next;
+                    }
+                    next.offer(value.getString("sdp"), value.getJSONArray("iceServers"));
+                    return;
+                }
+                throw new IllegalArgumentException("Unknown screen action");
             }
             if (!type.equals("request")) throw new IllegalArgumentException("Unknown message");
             long epoch = generation;

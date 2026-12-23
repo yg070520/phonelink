@@ -504,6 +504,31 @@ export function createApp(config, { enableWebRtc = true, sessionTtlMs } = {}) {
           }
           return;
         }
+
+        if (msg.t === 'screen') {
+          const hostId = msg.hostId;
+          try {
+            if (!['offer', 'candidate', 'stop'].includes(msg.op)) throw new Error('未知屏幕投屏操作');
+            if (msg.op === 'offer') {
+              if (typeof msg.sdp !== 'string' || msg.sdp.length > 65536 || !msg.sdp.startsWith('v=0')) {
+                throw new Error('无效屏幕 SDP');
+              }
+            }
+            if (msg.op === 'candidate') {
+              if (!msg.candidate || typeof msg.candidate !== 'object' || Array.isArray(msg.candidate)) {
+                throw new Error('无效屏幕 ICE candidate');
+              }
+            }
+            hostManager.sendScreen(hostId, {
+              action: msg.op,
+              ...(msg.op === 'offer' ? { sdp: msg.sdp, iceServers: config.telephony.iceServers } : {}),
+              ...(msg.op === 'candidate' ? { candidate: msg.candidate } : {}),
+            });
+          } catch (error) {
+            ws.send(JSON.stringify({ t: 'screen', hostId: hostId ?? '', event: 'error', message: error.message }));
+          }
+          return;
+        }
       } catch (error) {
         if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'error', message: error.message }));
       }

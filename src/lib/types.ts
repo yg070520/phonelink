@@ -276,3 +276,8 @@ export type MediaEvent =
   | { t: 'media'; hostId: string; event: 'answer'; sdp: string }
   | { t: 'media'; hostId: string; event: 'candidate'; candidate: RTCIceCandidateInit }
   | { t: 'media'; hostId: string; event: 'ended' | 'error'; message: string };
+
+export type ScreenEvent =
+  | { t: 'screen'; hostId: string; event: 'answer'; sdp: string }
+  | { t: 'screen'; hostId: string; event: 'candidate'; candidate: RTCIceCandidateInit }
+  | { t: 'screen'; hostId: string; event: 'ended' | 'error'; message: string };

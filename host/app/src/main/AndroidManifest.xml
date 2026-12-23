@@ -4,10 +4,11 @@
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 <uses-permission android:name="android.permission.WAKE_LOCK" />
 <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 <application android:process=":privileged" android:label="PhoneLink 托管" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
 <activity android:process="app.phonelink.host" android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity>
 <provider android:process="app.phonelink.host" android:name=".BridgeProvider" android:authorities="app.phonelink.host.bridge" android:exported="true" android:permission="android.permission.DUMP" />
-<service android:process="app.phonelink.host" android:name=".HostService" android:exported="false" />
+<service android:process="app.phonelink.host" android:name=".HostService" android:exported="false" android:foregroundServiceType="mediaProjection" />
 <receiver android:process="app.phonelink.host" android:name=".HostStartReceiver" android:exported="true" android:permission="android.permission.DUMP"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /><action android:name="app.phonelink.host.ACTIVATE" /></intent-filter></receiver>
 <service android:name=".PrivilegeAnchor" android:exported="true" android:permission="android.permission.DUMP" />
 </application>

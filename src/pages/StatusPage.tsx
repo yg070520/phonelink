@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -14,12 +14,13 @@ import {
   Shield,
   Sun,
   Trash2,
+  Monitor,
 } from 'lucide-react';
 import { useClient } from '../lib/client';
 import { useCellularAudio } from '../lib/audio';
 import type { ThemeMode } from '../lib/theme';
 import { openNativeSettings, setNativeKeepAlive, triggerNativeLogout, useNativeBridge } from '../lib/native';
-import type { NumberProfile, SwitchProfileResult } from '../lib/types';
+import type { NumberProfile, ScreenEvent, SwitchProfileResult } from '../lib/types';
 import { formatSwitchResultFeedback, ProfileStatusBadges, SwitchProgress } from '../components/ProfilePicker';
 
 interface ProfileFormState {
@@ -53,6 +54,139 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+function ScreenViewer({
+  hostId,
+  hostName,
+  iceServers,
+  sendScreen,
+  onScreenEvent,
+  onClose,
+}: {
+  hostId: string;
+  hostName: string;
+  iceServers: RTCIceServer[];
+  sendScreen: (payload: Record<string, unknown>) => boolean;
+  onScreenEvent: (listener: (event: ScreenEvent) => void) => () => void;
+  onClose: () => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [status, setStatus] = useState('正在建立只读屏幕连接…');
+
+  useEffect(() => {
+    const pc = new RTCPeerConnection({ iceServers });
+    const pendingCandidates: RTCIceCandidateInit[] = [];
+    let remoteSet = false;
+    let cancelled = false;
+
+    pc.addTransceiver('video', { direction: 'recvonly' });
+    pc.ontrack = event => {
+      if (cancelled || !videoRef.current) return;
+      videoRef.current.srcObject = event.streams[0] ?? new MediaStream([event.track]);
+      setStatus('只读屏幕已连接');
+    };
+    pc.onconnectionstatechange = () => {
+      if (cancelled) return;
+      if (pc.connectionState === 'connected') setStatus('只读屏幕已连接');
+      else if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) setStatus('屏幕连接已断开');
+    };
+    pc.onicecandidate = event => {
+      if (event.candidate && !cancelled) {
+        sendScreen({
+          t: 'screen',
+          hostId,
+          op: 'candidate',
+          candidate: event.candidate.toJSON(),
+        });
+      }
+    };
+
+    const off = onScreenEvent(event => {
+      if (cancelled || event.hostId !== hostId) return;
+      if (event.event === 'answer') {
+        void pc.setRemoteDescription({ type: 'answer', sdp: event.sdp }).then(async () => {
+          remoteSet = true;
+          for (const candidate of pendingCandidates) await pc.addIceCandidate(candidate);
+          pendingCandidates.length = 0;
+        }).catch(error => setStatus(error instanceof Error ? error.message : '无法接收屏幕画面'));
+      } else if (event.event === 'candidate') {
+        const candidate = event.candidate;
+        if (remoteSet) {
+          void pc.addIceCandidate(candidate).catch(() => {});
+        } else {
+          pendingCandidates.push(candidate);
+        }
+      } else if (event.event === 'error') {
+        setStatus(event.message);
+      } else if (event.event === 'ended') {
+        setStatus(event.message);
+      }
+    });
+
+    void (async () => {
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        if (!sendScreen({
+          t: 'screen',
+          hostId,
+          op: 'offer',
+          sdp: offer.sdp,
+        })) {
+          setStatus('与服务端的实时连接已断开');
+        }
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : '无法建立屏幕连接');
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      off();
+      sendScreen({ t: 'screen', hostId, op: 'stop' });
+      pc.ontrack = null;
+      pc.onicecandidate = null;
+      pc.onconnectionstatechange = null;
+      pc.close();
+      if (videoRef.current) videoRef.current.srcObject = null;
+    };
+  }, [hostId, hostName, iceServers, sendScreen, onScreenEvent]);
+
+  return (
+    <div className="subpage" style={{ background: '#090d14' }}>
+      <header className="page-header" style={{ background: 'rgba(9,13,20,.92)' }}>
+        <div className="page-header__left">
+          <button type="button" className="icon-btn" aria-label="返回设置" onClick={onClose}>
+            <ArrowLeft size={20} />
+          </button>
+          <h1 className="page-header__title">{hostName} · 只读屏幕</h1>
+        </div>
+        <div className="page-header__actions">
+          <span className="pill">{status}</span>
+        </div>
+      </header>
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          overflow: 'hidden',
+          background: '#090d14',
+        }}
+      >
+        <video
+          ref={videoRef}
+          autoPlay
+          muted
+          playsInline
+          style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#090d14' }}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function StatusPage({
   theme,
   onToggleTheme,
@@ -60,7 +194,20 @@ export function StatusPage({
   theme: ThemeMode;
   onToggleTheme: () => void;
 }) {
-  const { hosts, activeHost, activeHostId, setActiveHostId, activeMedia, wsStatus, username, logout, apiFetch } = useClient();
+  const {
+    hosts,
+    activeHost,
+    activeHostId,
+    setActiveHostId,
+    activeMedia,
+    wsStatus,
+    username,
+    logout,
+    apiFetch,
+    iceServers,
+    sendScreen,
+    onScreenEvent,
+  } = useClient();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const audio = useCellularAudio();
@@ -68,6 +215,7 @@ export function StatusPage({
 
   const editProfileParam = searchParams.get('editProfile') || '';
   const newProfileParam = searchParams.get('newProfile') === '1';
+  const screenParam = searchParams.get('screen') === '1';
   const [form, setForm] = useState<ProfileFormState | null>(null);
   const [saving, setSaving] = useState(false);
   const [switchingId, setSwitchingId] = useState('');
@@ -195,6 +343,22 @@ export function StatusPage({
     }
   };
 
+  const openScreen = () => {
+    const next = new URLSearchParams(searchParams);
+    next.set('screen', '1');
+    setSearchParams(next);
+  };
+
+  const closeScreen = () => {
+    if (window.history.length > 1) {
+      navigate(-1);
+    } else {
+      const next = new URLSearchParams(searchParams);
+      next.delete('screen');
+      setSearchParams(next, { replace: true });
+    }
+  };
+
   const openEdit = (p: NumberProfile) => {
     setFeedback(null);
     const next = new URLSearchParams(searchParams);
@@ -286,6 +450,19 @@ export function StatusPage({
       triggerNativeLogout();
     }
   };
+
+  if (screenParam && activeHost) {
+    return (
+      <ScreenViewer
+        hostId={activeHost.id}
+        hostName={activeHost.name}
+        iceServers={iceServers}
+        sendScreen={sendScreen}
+        onScreenEvent={onScreenEvent}
+        onClose={closeScreen}
+      />
+    );
+  }
 
   // --- Full-screen Profile Editor Subpage ---
   if (form) {
@@ -560,6 +737,21 @@ export function StatusPage({
                 </span>
               </div>
               <div className="row" style={{ gap: 6 }}>
+                {host.connected && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="查看只读屏幕"
+                    aria-label={`查看 ${host.name} 的只读屏幕`}
+                    onClick={event => {
+                      event.stopPropagation();
+                      setActiveHostId(host.id);
+                      openScreen();
+                    }}
+                  >
+                    <Monitor size={16} />
+                  </button>
+                )}
                 {host.connected && host.battery && typeof host.battery.level === 'number' && (
                   <span
                     className={`pill ${

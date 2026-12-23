@@ -17,6 +17,7 @@ import type {
   MediaState,
   SmsMessage,
   SmsReceipt,
+  ScreenEvent,
 } from './types';
 import { playAlertSound } from './sound';
 
@@ -26,6 +27,7 @@ type SmsEventListener = (
     | { hostId: string; type: 'sms_status'; receipt: SmsReceipt }
 ) => void;
 type MediaEventListener = (event: MediaEvent) => void;
+type ScreenEventListener = (event: ScreenEvent) => void;
 
 interface ClientContextValue {
   authState: 'checking' | 'authenticated' | 'unauthenticated';
@@ -49,6 +51,8 @@ interface ClientContextValue {
   sendMedia: (payload: Record<string, unknown>) => boolean;
   onSmsEvent: (listener: SmsEventListener) => () => void;
   onMediaEvent: (listener: MediaEventListener) => () => void;
+  sendScreen: (payload: Record<string, unknown>) => boolean;
+  onScreenEvent: (listener: ScreenEventListener) => () => void;
 }
 
 const ClientContext = createContext<ClientContextValue | null>(null);
@@ -76,6 +80,7 @@ export function ClientProvider({ children }: { children: ReactNode }) {
   const pendingRef = useRef<Map<string, { resolve: (res: CommandResult) => void; timer: number }>>(new Map());
   const smsListeners = useRef<Set<SmsEventListener>>(new Set());
   const mediaListeners = useRef<Set<MediaEventListener>>(new Set());
+  const screenListeners = useRef<Set<ScreenEventListener>>(new Set());
   const reconnectTimer = useRef<number | null>(null);
 
   const expireSession = useCallback((message = '登录会话已过期，请重新登录') => {
@@ -262,6 +267,10 @@ export function ClientProvider({ children }: { children: ReactNode }) {
             for (const fn of mediaListeners.current) fn(msg as MediaEvent);
             return;
           }
+          if (msg.t === 'screen') {
+            for (const fn of screenListeners.current) fn(msg as ScreenEvent);
+            return;
+          }
           if (msg.t === 'result' && typeof msg.id === 'string') {
             const entry = pendingRef.current.get(msg.id);
             if (entry) {
@@ -344,6 +353,20 @@ export function ClientProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const sendScreen = useCallback((payload: Record<string, unknown>) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(payload));
+    return true;
+  }, []);
+
+  const onScreenEvent = useCallback((listener: ScreenEventListener) => {
+    screenListeners.current.add(listener);
+    return () => {
+      screenListeners.current.delete(listener);
+    };
+  }, []);
+
   const activeHostId = useMemo(() => {
     if (selectedHostId && hosts.some(h => h.id === selectedHostId)) return selectedHostId;
     return hosts[0]?.id ?? '';
@@ -377,6 +400,8 @@ export function ClientProvider({ children }: { children: ReactNode }) {
       sendMedia,
       onSmsEvent,
       onMediaEvent,
+      sendScreen,
+      onScreenEvent,
     }),
     [
       authState,
@@ -400,6 +425,8 @@ export function ClientProvider({ children }: { children: ReactNode }) {
       sendMedia,
       onSmsEvent,
       onMediaEvent,
+      sendScreen,
+      onScreenEvent,
     ]
   );
 

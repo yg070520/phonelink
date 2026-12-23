@@ -40,7 +40,7 @@ function safeEqual(a, b) {
  * Multi-host authenticated WSS signaling + WebRTC/Opus media transport.
  * Each configured hostId holds at most one active session.
  */
-export function createHostTransportHub(config, { onEvent, onConnection, onPcm = () => {}, enableWebRtc = true }) {
+export function createHostTransportHub(config, { onEvent, onConnection, onScreen = () => {}, onPcm = () => {}, enableWebRtc = true }) {
   const hostMap = new Map(config.hosts.map(h => [h.id, h]));
   const sessions = new Map(); // hostId -> session
   let stopped = false;
@@ -279,6 +279,33 @@ export function createHostTransportHub(config, { onEvent, onConnection, onPcm = 
       return;
     }
 
+    if (value.t === 'screen_answer') {
+      assertFields(value, ['v', 't', 'sdp']);
+      if (typeof value.sdp !== 'string' || value.sdp.length > 65536 || !value.sdp.startsWith('v=0')) {
+        throw new Error('无效托管屏幕 SDP');
+      }
+      onScreen(hostId, { event: 'answer', sdp: value.sdp });
+      return;
+    }
+
+    if (value.t === 'screen_candidate') {
+      assertFields(value, ['v', 't', 'candidate']);
+      onScreen(hostId, { event: 'candidate', candidate: value.candidate });
+      return;
+    }
+
+    if (value.t === 'screen_error') {
+      assertFields(value, ['v', 't', 'message']);
+      onScreen(hostId, { event: 'error', message: value.message });
+      return;
+    }
+
+    if (value.t === 'screen_ended') {
+      assertFields(value, ['v', 't']);
+      onScreen(hostId, { event: 'ended', message: '托管端屏幕投屏已停止' });
+      return;
+    }
+
     if (value.t === 'event') {
       assertFields(value, ['v', 't', 'event', 'eventId', 'data']);
       if (
@@ -373,6 +400,13 @@ export function createHostTransportHub(config, { onEvent, onConnection, onPcm = 
       const s = sessions.get(hostId);
       if (!isReady(hostId) || s.pc?.connectionState !== 'connected' || s.queue.length >= 10) return false;
       s.queue.push(Buffer.from(pcm));
+      return true;
+    },
+
+    sendScreen(hostId, value) {
+      if (!isReady(hostId)) throw new Error('托管端离线，未下发');
+      const session = sessions.get(hostId);
+      send(session, { t: 'screen', ...value });
       return true;
     },
 

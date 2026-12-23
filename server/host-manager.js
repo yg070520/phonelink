@@ -387,6 +387,9 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
 
   const transport = transportFactory(config, {
     enableWebRtc,
+    onScreen(hostId, message) {
+      broadcast({ t: 'screen', hostId, ...message });
+    },
     onConnection(hostId, connected) {
       const entry = hosts.get(hostId);
       if (!entry) return;
@@ -795,6 +798,11 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
 
     sendPcm(hostId, pcm) {
       return transport.sendPcm(hostId, pcm);
+    },
+
+    sendScreen(hostId, value) {
+      requireHost(hostId);
+      return transport.sendScreen(hostId, value);
     },
 
     onPcm(hostId, listener, { replay = false } = {}) {
