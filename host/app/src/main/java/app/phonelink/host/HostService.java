@@ -23,7 +23,7 @@ public final class HostService extends Service {
     static volatile boolean running;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService control = Executors.newSingleThreadExecutor();
-    private final OkHttpClient http = new OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build();
+    private final OkHttpClient http = new OkHttpClient.Builder().pingInterval(45, TimeUnit.SECONDS).build();
     private volatile IHostBridge bridge;
     private volatile WebSocket socket;
     private volatile HostRtc rtc;

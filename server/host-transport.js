@@ -113,25 +113,22 @@ export function createHostTransportHub(config, { onEvent, onConnection, onScreen
         send(session, { t: 'candidate', candidate: event.candidate.toJSON() });
       }
     };
-    const hasPendingSwitch = () => [...session.pending.values()].some(e => e.op === 'switch_profile');
-
     pc.onconnectionstatechange = () => {
       if (session.closed || sessions.get(hostId) !== session) return;
       console.info(`[host:${hostId}] WebRTC ${pc.connectionState} ICE ${pc.iceConnectionState}`);
       clearTimeout(session.disconnect);
+      // Audio is optional. Its ICE state must never terminate the host WSS session:
+      // screen/WebRTC and LAN connectivity remain independent.
       if (['failed', 'closed'].includes(pc.connectionState)) {
-        if (!hasPendingSwitch()) {
-          closeSession(session, '托管端 WebRTC 失败，请检查网络与 TURN');
-        }
+        session.audioFailed = true;
+        session.rtpPackets = 0;
       }
       if (pc.connectionState === 'disconnected') {
-        session.disconnect = setTimeout(() => {
-          if (session.closed || sessions.get(hostId) !== session) return;
-          if (hasPendingSwitch()) return;
-          if (pc.connectionState === 'disconnected') {
-            closeSession(session, '托管端媒体网络中断');
-          }
-        }, 10000);
+        session.audioFailed = true;
+        session.rtpPackets = 0;
+      }
+      if (pc.connectionState === 'connected') {
+        session.audioFailed = false;
       }
     };
 
@@ -251,7 +248,8 @@ export function createHostTransportHub(config, { onEvent, onConnection, onScreen
       console.info(`[host:${host.id}] authenticated`);
       send(session, { t: 'welcome', hostId: host.id });
       onConnection(host.id, true);
-      if (enableWebRtc) await startPeer(session);
+      // Audio is initiated lazily by media_prepare/media_start.
+      // This keeps the host WSS and read-only screen link usable without TURN or UDP.
       return;
     }
 
@@ -365,7 +363,7 @@ export function createHostTransportHub(config, { onEvent, onConnection, onScreen
         }
         session.alive = false;
         socket.ping();
-      }, 20000);
+      }, 45000);
       socket.on('pong', () => {
         session.alive = true;
       });
@@ -413,6 +411,9 @@ export function createHostTransportHub(config, { onEvent, onConnection, onScreen
     async request(hostId, op, args = {}, id = randomUUID(), options = {}) {
       if (!isReady(hostId)) throw new Error('托管端离线，未下发');
       const session = sessions.get(hostId);
+      if (enableWebRtc && (op === 'media_prepare' || op === 'media_start') && !session.pc) {
+        await startPeer(session);
+      }
       const effectiveTimeoutMs =
         Number.isInteger(options?.timeoutMs) && options.timeoutMs > 0
           ? options.timeoutMs
