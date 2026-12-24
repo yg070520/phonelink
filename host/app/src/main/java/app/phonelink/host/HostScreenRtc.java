@@ -14,6 +14,7 @@ import org.webrtc.*;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /** Read-only screen WebRTC peer. It does not create or inject touch input. */
@@ -24,14 +25,18 @@ final class HostScreenRtc {
     private final Consumer<JSONObject> send;
     private final Consumer<String> status;
     private final PeerConnectionFactory factory;
+    private final EglBase eglBase;
+    private final Object stateLock = new Object();
     private PeerConnection peer;
     private VideoSource videoSource;
     private VideoTrack videoTrack;
     private ScreenCapturerAndroid capturer;
     private SurfaceTextureHelper surfaceTextureHelper;
     private boolean remoteSet;
+    private boolean captureStarted;
+    private long offerToken;
     private final List<IceCandidate> candidates = new ArrayList<>();
-    private volatile boolean closed;
+    private final AtomicBoolean closed = new AtomicBoolean();
 
     HostScreenRtc(Context context, Intent permissionData, Consumer<JSONObject> send, Consumer<String> status) {
         this.context = context;
@@ -41,11 +46,21 @@ final class HostScreenRtc {
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context)
             .setEnableInternalTracer(false)
             .createInitializationOptions());
-        factory = PeerConnectionFactory.builder().createPeerConnectionFactory();
+        eglBase = EglBase.create();
+        factory = PeerConnectionFactory.builder()
+            .setVideoEncoderFactory(new DefaultVideoEncoderFactory(eglBase.getEglBaseContext(), true, true))
+            .setVideoDecoderFactory(new DefaultVideoDecoderFactory(eglBase.getEglBaseContext()))
+            .createPeerConnectionFactory();
     }
 
     void offer(String sdp, JSONArray servers) throws JSONException {
-        closePeer();
+        if (closed.get()) return;
+        closePeerAndMedia();
+        final long token;
+        synchronized (stateLock) {
+            if (closed.get()) return;
+            token = ++offerToken;
+        }
         List<PeerConnection.IceServer> ice = new ArrayList<>();
         for (int i = 0; i < servers.length(); i++) {
             JSONObject item = servers.getJSONObject(i);
@@ -61,24 +76,31 @@ final class HostScreenRtc {
         PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(ice);
         config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
         PeerConnection created = factory.createPeerConnection(config, new PeerConnection.Observer() {
-            public void onSignalingChange(PeerConnection.SignalingState state) {}
+            public void onSignalingChange(PeerConnection.SignalingState state) {
+                Log.i(TAG, "signaling=" + state.name());
+            }
             public void onIceConnectionChange(PeerConnection.IceConnectionState state) {
                 Log.i(TAG, "ICE state=" + state.name());
-                status.accept(state == PeerConnection.IceConnectionState.CONNECTED
+                boolean connected = state == PeerConnection.IceConnectionState.CONNECTED
+                    || state == PeerConnection.IceConnectionState.COMPLETED;
+                status.accept(connected
                     ? "屏幕投屏已连接"
                     : "屏幕投屏：" + state.name());
             }
             public void onIceConnectionReceivingChange(boolean receiving) {}
-            public void onIceGatheringChange(PeerConnection.IceGatheringState state) {}
+            public void onIceGatheringChange(PeerConnection.IceGatheringState state) {
+                Log.i(TAG, "ICE gathering=" + state.name());
+            }
             public void onIceCandidate(IceCandidate candidate) {
+                Log.i(TAG, "local candidate " + candidate.sdpMid + " " + candidate.sdp);
+                if (!active(token)) return;
                 send.accept(HostRtc.json(
                     "v", 2,
                     "t", "screen_candidate",
                     "candidate", HostRtc.json(
                         "candidate", candidate.sdp,
                         "sdpMid", candidate.sdpMid,
-                        "sdpMLineIndex", candidate.sdpMLineIndex,
-                        "usernameFragment", candidate.serverUrl
+                        "sdpMLineIndex", candidate.sdpMLineIndex
                     )
                 ));
             }
@@ -92,53 +114,124 @@ final class HostScreenRtc {
         if (created == null) throw new IllegalStateException("屏幕 WebRTC peer 创建失败");
 
         mediaProjectionIntentCheck(permissionData);
-        capturer = new ScreenCapturerAndroid(permissionData, new MediaProjection.Callback() {
+        ScreenCapturerAndroid newCapturer = new ScreenCapturerAndroid(permissionData, new MediaProjection.Callback() {
             @Override public void onStop() {
                 status.accept("屏幕录制已停止");
             }
         });
-        videoSource = factory.createVideoSource(false);
-        surfaceTextureHelper = SurfaceTextureHelper.create("PhoneLinkScreenCapture", EglBase.create().getEglBaseContext());
-        capturer.initialize(surfaceTextureHelper, context, videoSource.getCapturerObserver());
-        videoTrack = factory.createVideoTrack("host-screen", videoSource);
-        created.addTrack(videoTrack, Collections.singletonList("screen"));
+        VideoSource newSource = factory.createVideoSource(false);
+        SurfaceTextureHelper newSurface = SurfaceTextureHelper.create(
+            "PhoneLinkScreenCapture",
+            eglBase.getEglBaseContext()
+        );
+        newCapturer.initialize(newSurface, context, newSource.getCapturerObserver());
+        VideoTrack newTrack = factory.createVideoTrack("host-screen", newSource);
+        created.addTrack(newTrack, Collections.singletonList("screen"));
 
-        synchronized (candidates) {
-            peer = created;
+        boolean current;
+        synchronized (stateLock) {
+            current = !closed.get() && token == offerToken;
+            if (current) {
+                capturer = newCapturer;
+                surfaceTextureHelper = newSurface;
+                videoSource = newSource;
+                videoTrack = newTrack;
+                remoteSet = false;
+                captureStarted = false;
+                peer = created;
+            }
         }
+        if (!current) {
+            created.close();
+            created.dispose();
+            newCapturer.dispose();
+            newSurface.dispose();
+            newTrack.dispose();
+            newSource.dispose();
+            return;
+        }
+
         created.setRemoteDescription(new Sdp() {
             public void onSetSuccess() {
-                remoteSet = true;
-                synchronized (candidates) {
-                    for (IceCandidate candidate : candidates) created.addIceCandidate(candidate);
+                Log.i(TAG, "setRemoteDescription success");
+                List<IceCandidate> queued;
+                synchronized (stateLock) {
+                    if (!active(token)) return;
+                    remoteSet = true;
+                    queued = new ArrayList<>(candidates);
                     candidates.clear();
+                }
+                for (IceCandidate candidate : queued) {
+                    if (!created.addIceCandidate(candidate)) {
+                        Log.w(TAG, "addIceCandidate failed " + candidate.sdpMid);
+                    }
                 }
                 created.createAnswer(new Sdp() {
                     public void onCreateSuccess(SessionDescription description) {
+                        Log.i(TAG, "createAnswer success");
+                        if (!active(token)) return;
                         created.setLocalDescription(new Sdp() {
                             public void onSetSuccess() {
+                                Log.i(TAG, "setLocalDescription success");
+                                if (!active(token)) return;
+                                if (!startCaptureIfNeeded(token)) return;
                                 send.accept(HostRtc.json("v", 2, "t", "screen_answer", "sdp", description.description));
+                            }
+                            public void onSetFailure(String error) {
+                                Log.e(TAG, "setLocalDescription failed: " + error);
+                                reportError(token, "屏幕 SDP 设置失败：" + error);
                             }
                         }, description);
                     }
                     public void onCreateFailure(String error) {
-                        status.accept("屏幕 SDP 创建失败：" + error);
-                        send.accept(HostRtc.json("v", 2, "t", "screen_error", "message", "屏幕 SDP 创建失败：" + error));
+                        Log.e(TAG, "createAnswer failed: " + error);
+                        reportError(token, "屏幕 SDP 创建失败：" + error);
                     }
                 }, new MediaConstraints());
             }
             public void onSetFailure(String error) {
-                status.accept("屏幕 SDP 设置失败：" + error);
-                send.accept(HostRtc.json("v", 2, "t", "screen_error", "message", "屏幕 SDP 设置失败：" + error));
+                Log.e(TAG, "setRemoteDescription failed: " + error);
+                reportError(token, "屏幕 SDP 设置失败：" + error);
             }
         }, new SessionDescription(SessionDescription.Type.OFFER, sdp));
+    }
 
-        Resources resources = context.getResources();
-        int width = resources.getDisplayMetrics().widthPixels;
-        int height = resources.getDisplayMetrics().heightPixels;
-        width = Math.min(width, 1920);
-        height = Math.min(height, 1080);
-        capturer.startCapture(width & ~15, height & ~15, 24);
+    private boolean active(long token) {
+        synchronized (stateLock) {
+            return !closed.get() && token == offerToken;
+        }
+    }
+
+    private void reportError(long token, String message) {
+        if (!active(token)) return;
+        status.accept(message);
+        send.accept(HostRtc.json("v", 2, "t", "screen_error", "message", message));
+    }
+
+    private boolean startCaptureIfNeeded(long token) {
+        ScreenCapturerAndroid target;
+        synchronized (stateLock) {
+            if (!active(token)) return false;
+            if (captureStarted) return true;
+            target = capturer;
+            if (target == null) return false;
+            captureStarted = true;
+        }
+        try {
+            Resources resources = context.getResources();
+            int width = Math.min(resources.getDisplayMetrics().widthPixels, 1920);
+            int height = Math.min(resources.getDisplayMetrics().heightPixels, 1080);
+            target.startCapture(width & ~15, height & ~15, 24);
+            Log.i(TAG, "screen capture started " + width + "x" + height);
+            return true;
+        } catch (Throwable error) {
+            Log.e(TAG, "screen capture start failed", error);
+            synchronized (stateLock) {
+                if (token == offerToken) captureStarted = false;
+            }
+            reportError(token, "屏幕采集启动失败：" + error.getMessage());
+            return false;
+        }
     }
 
     private void mediaProjectionIntentCheck(Intent data) {
@@ -151,48 +244,66 @@ final class HostScreenRtc {
             candidate.getInt("sdpMLineIndex"),
             candidate.getString("candidate")
         );
-        synchronized (candidates) {
-            if (peer != null && remoteSet) peer.addIceCandidate(value);
+        PeerConnection target = null;
+        synchronized (stateLock) {
+            if (peer != null && remoteSet) target = peer;
             else if (candidates.size() < 100) candidates.add(value);
+        }
+        if (target != null) {
+            try {
+                if (!target.addIceCandidate(value)) {
+                    Log.w(TAG, "addIceCandidate failed " + value.sdpMid);
+                }
+            } catch (Exception error) {
+                Log.w(TAG, "addIceCandidate error", error);
+            }
         }
     }
 
-    private void closePeer() {
+    private void closePeerAndMedia() {
         PeerConnection oldPeer;
-        synchronized (candidates) {
+        ScreenCapturerAndroid oldCapturer;
+        SurfaceTextureHelper oldSurface;
+        VideoTrack oldTrack;
+        VideoSource oldSource;
+        boolean wasCapturing;
+        synchronized (stateLock) {
+            offerToken++;
             oldPeer = peer;
             peer = null;
             remoteSet = false;
+            wasCapturing = captureStarted;
+            captureStarted = false;
             candidates.clear();
+            oldCapturer = capturer;
+            capturer = null;
+            oldSurface = surfaceTextureHelper;
+            surfaceTextureHelper = null;
+            oldTrack = videoTrack;
+            videoTrack = null;
+            oldSource = videoSource;
+            videoSource = null;
         }
         if (oldPeer != null) {
             oldPeer.close();
             oldPeer.dispose();
         }
+        if (oldCapturer != null) {
+            if (wasCapturing) {
+                try { oldCapturer.stopCapture(); } catch (Exception ignored) {}
+            }
+            oldCapturer.dispose();
+        }
+        if (oldSurface != null) oldSurface.dispose();
+        if (oldTrack != null) oldTrack.dispose();
+        if (oldSource != null) oldSource.dispose();
     }
 
     void close() {
-        if (closed) return;
-        closed = true;
-        closePeer();
-        if (capturer != null) {
-            try { capturer.stopCapture(); } catch (Exception ignored) {}
-            capturer.dispose();
-            capturer = null;
-        }
-        if (surfaceTextureHelper != null) {
-            surfaceTextureHelper.dispose();
-            surfaceTextureHelper = null;
-        }
-        if (videoTrack != null) {
-            videoTrack.dispose();
-            videoTrack = null;
-        }
-        if (videoSource != null) {
-            videoSource.dispose();
-            videoSource = null;
-        }
+        if (!closed.compareAndSet(false, true)) return;
+        closePeerAndMedia();
         factory.dispose();
+        eglBase.release();
         send.accept(HostRtc.json("v", 2, "t", "screen_ended"));
     }
 
