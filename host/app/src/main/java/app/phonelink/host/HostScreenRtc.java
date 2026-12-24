@@ -2,9 +2,11 @@ package app.phonelink.host;
 
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Rect;
 import android.media.projection.MediaProjection;
+import android.util.DisplayMetrics;
 import android.util.Log;
-import android.content.res.Resources;
+import android.view.WindowManager;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -119,7 +121,7 @@ final class HostScreenRtc {
                 status.accept("屏幕录制已停止");
             }
         });
-        VideoSource newSource = factory.createVideoSource(false);
+        VideoSource newSource = factory.createVideoSource(true);
         SurfaceTextureHelper newSurface = SurfaceTextureHelper.create(
             "PhoneLinkScreenCapture",
             eglBase.getEglBaseContext()
@@ -174,6 +176,7 @@ final class HostScreenRtc {
                             public void onSetSuccess() {
                                 Log.i(TAG, "setLocalDescription success");
                                 if (!active(token)) return;
+                                configureScreenSenders(created);
                                 if (!startCaptureIfNeeded(token)) return;
                                 send.accept(HostRtc.json("v", 2, "t", "screen_answer", "sdp", description.description));
                             }
@@ -208,6 +211,36 @@ final class HostScreenRtc {
         send.accept(HostRtc.json("v", 2, "t", "screen_error", "message", message));
     }
 
+    private void configureScreenSenders(PeerConnection connection) {
+        for (RtpSender sender : connection.getSenders()) {
+            MediaStreamTrack track = sender.track();
+            if (track == null || !"video".equals(track.kind())) continue;
+            configureSender(sender);
+        }
+    }
+
+    private void configureSender(RtpSender sender) {
+        try {
+            RtpParameters parameters = sender.getParameters();
+            if (parameters == null || parameters.encodings == null || parameters.encodings.isEmpty()) {
+                Log.w(TAG, "screen sender parameters unavailable");
+                return;
+            }
+            parameters.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION;
+            for (RtpParameters.Encoding encoding : parameters.encodings) {
+                encoding.active = true;
+                encoding.maxBitrateBps = 8_000_000;
+                encoding.minBitrateBps = 1_500_000;
+                encoding.maxFramerate = 30;
+                encoding.scaleResolutionDownBy = 1.0;
+            }
+            boolean applied = sender.setParameters(parameters);
+            Log.i(TAG, "screen sender configured applied=" + applied + " encodings=" + parameters.encodings.size());
+        } catch (Throwable error) {
+            Log.e(TAG, "screen sender configure failed", error);
+        }
+    }
+
     private boolean startCaptureIfNeeded(long token) {
         ScreenCapturerAndroid target;
         synchronized (stateLock) {
@@ -218,10 +251,22 @@ final class HostScreenRtc {
             captureStarted = true;
         }
         try {
-            Resources resources = context.getResources();
-            int width = Math.min(resources.getDisplayMetrics().widthPixels, 1920);
-            int height = Math.min(resources.getDisplayMetrics().heightPixels, 1080);
-            target.startCapture(width & ~15, height & ~15, 24);
+            int width = 0;
+            int height = 0;
+            WindowManager windowManager = context.getSystemService(WindowManager.class);
+            if (windowManager != null) {
+                Rect bounds = windowManager.getMaximumWindowMetrics().getBounds();
+                width = bounds.width();
+                height = bounds.height();
+            }
+            if (width <= 0 || height <= 0) {
+                DisplayMetrics metrics = context.getResources().getDisplayMetrics();
+                width = metrics.widthPixels;
+                height = metrics.heightPixels;
+            }
+            width &= ~1;
+            height &= ~1;
+            target.startCapture(width, height, 30);
             Log.i(TAG, "screen capture started " + width + "x" + height);
             return true;
         } catch (Throwable error) {
