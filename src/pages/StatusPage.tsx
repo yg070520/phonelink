@@ -23,7 +23,7 @@ import {
 import { useClient } from '../lib/client';
 import { useCellularAudio } from '../lib/audio';
 import type { ThemeMode } from '../lib/theme';
-import { openNativeSettings, setNativeKeepAlive, triggerNativeLogout, useNativeBridge } from '../lib/native';
+import { isNativeApp, openNativeSettings, setNativeKeepAlive, triggerNativeLogout, useNativeBridge } from '../lib/native';
 import type { NumberProfile, ScreenEvent, SwitchProfileResult } from '../lib/types';
 import { formatSwitchResultFeedback, ProfileStatusBadges, SwitchProgress } from '../components/ProfilePicker';
 
@@ -111,6 +111,7 @@ function ScreenViewer({
   const videoRef = useRef<HTMLVideoElement>(null);
   const pointerRef = useRef<{ pointerId: number; startX: number; startY: number; dragged: boolean } | null>(null);
   const [status, setStatus] = useState('正在建立屏幕连接…');
+  const nativeApp = isNativeApp();
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLVideoElement>) => {
     if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
@@ -150,6 +151,26 @@ function ScreenViewer({
   const sendBack = () => {
     sendScreen({ t: 'screen', hostId, op: 'back' });
   };
+
+  const controlPad = (
+    <div className="screen-pad" role="group" aria-label="屏幕按键">
+      <button type="button" className="screen-pad__key screen-pad__key--up" aria-label="上滑" onClick={() => sendSwipe('up')}>
+        <ArrowUp size={20} />
+      </button>
+      <button type="button" className="screen-pad__key screen-pad__key--left" aria-label="左滑" onClick={() => sendSwipe('left')}>
+        <ArrowLeft size={20} />
+      </button>
+      <button type="button" className="screen-pad__key screen-pad__key--back" aria-label="返回键" onClick={sendBack}>
+        <CornerUpLeft size={18} />
+      </button>
+      <button type="button" className="screen-pad__key screen-pad__key--right" aria-label="右滑" onClick={() => sendSwipe('right')}>
+        <ArrowRight size={20} />
+      </button>
+      <button type="button" className="screen-pad__key screen-pad__key--down" aria-label="下滑" onClick={() => sendSwipe('down')}>
+        <ArrowDown size={20} />
+      </button>
+    </div>
+  );
 
   useEffect(() => {
     const pc = new RTCPeerConnection({ iceServers });
@@ -276,24 +297,9 @@ function ScreenViewer({
             cursor: 'crosshair',
           }}
         />
-        <div className="screen-pad" role="group" aria-label="屏幕按键">
-          <button type="button" className="screen-pad__key screen-pad__key--up" aria-label="上滑" onClick={() => sendSwipe('up')}>
-            <ArrowUp size={20} />
-          </button>
-          <button type="button" className="screen-pad__key screen-pad__key--left" aria-label="左滑" onClick={() => sendSwipe('left')}>
-            <ArrowLeft size={20} />
-          </button>
-          <button type="button" className="screen-pad__key screen-pad__key--back" aria-label="返回键" onClick={sendBack}>
-            <CornerUpLeft size={18} />
-          </button>
-          <button type="button" className="screen-pad__key screen-pad__key--right" aria-label="右滑" onClick={() => sendSwipe('right')}>
-            <ArrowRight size={20} />
-          </button>
-          <button type="button" className="screen-pad__key screen-pad__key--down" aria-label="下滑" onClick={() => sendSwipe('down')}>
-            <ArrowDown size={20} />
-          </button>
-        </div>
+        {nativeApp && <div className="screen-pad-floating">{controlPad}</div>}
       </div>
+      {!nativeApp && <div className="screen-pad-bar">{controlPad}</div>}
     </div>
   );
 }

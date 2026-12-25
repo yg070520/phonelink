@@ -1096,17 +1096,31 @@ textarea {
   gap: 14px;
 }
 
-/* Floating swipe/back keys over the mirrored screen */
+/* Swipe/back keys for the mirrored screen */
 .screen-pad {
-  position: absolute;
-  right: 14px;
-  bottom: 20px;
-  z-index: 5;
   display: grid;
   grid-template-columns: repeat(3, 42px);
   grid-template-rows: repeat(3, 42px);
   gap: 4px;
   touch-action: manipulation;
+}
+
+/* Native app: fixed above the mirrored picture so page scrolling never moves it */
+.screen-pad-floating {
+  position: fixed;
+  right: 14px;
+  bottom: calc(70px + env(safe-area-inset-bottom, 0px));
+  z-index: 25;
+}
+
+/* Web: dedicated bar below the mirrored picture, outside the video frame */
+.screen-pad-bar {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+  background: #090d14;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .screen-pad__key {
