@@ -109,10 +109,7 @@ function ScreenViewer({
       startY: event.clientY,
       dragged: false,
     };
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {}
-    event.preventDefault();
+    // 不拦截原生触摸：拖动时由浏览器滚动页面，把未显示完的投屏画面滑出来。
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLVideoElement>) => {
@@ -127,9 +124,6 @@ function ScreenViewer({
     const pointer = pointerRef.current;
     if (!pointer || pointer.pointerId !== event.pointerId) return;
     pointerRef.current = null;
-    try {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    } catch {}
     if (cancelled || pointer.dragged) return;
     const video = videoRef.current;
     if (!video) return;
@@ -258,7 +252,6 @@ function ScreenViewer({
             height: '100%',
             objectFit: 'contain',
             background: '#090d14',
-            touchAction: 'none',
             userSelect: 'none',
             cursor: 'crosshair',
           }}
