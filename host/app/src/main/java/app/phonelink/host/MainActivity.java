@@ -100,7 +100,7 @@ public final class MainActivity extends Activity {
 
         button(body, "停止托管", () -> stopService(new Intent(this, HostService.class)));
 
-        button(body, "授权只读屏幕投屏", () -> {
+        button(body, "授权屏幕投屏与控制", () -> {
             MediaProjectionManager projections = getSystemService(MediaProjectionManager.class);
             if (projections == null) {
                 Toast.makeText(this, "当前设备不支持屏幕投屏", Toast.LENGTH_LONG).show();
@@ -143,7 +143,7 @@ public final class MainActivity extends Activity {
         intent.putExtra("resultCode", resultCode);
         intent.putExtra("data", data);
         startForegroundService(intent);
-        Toast.makeText(this, "只读屏幕投屏已授权，可在主力机设置页查看", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "屏幕投屏与控制已授权，可在主力机设置页查看", Toast.LENGTH_LONG).show();
     }
 
     @Override

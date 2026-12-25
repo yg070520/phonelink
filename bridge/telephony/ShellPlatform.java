@@ -2,6 +2,7 @@ import android.app.Instrumentation;
 import android.app.KeyguardManager;
 import android.content.*;
 import android.database.Cursor;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.*;
 import android.telephony.SubscriptionInfo;
@@ -9,6 +10,9 @@ import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.telephony.ims.ImsManager;
 import android.telephony.ims.ImsMmTelManager;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.WindowManager;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.function.BiConsumer;
@@ -334,6 +338,39 @@ final class ShellPlatform {
             return pm != null && pm.isInteractive();
         } catch (Throwable ignored) {
             return true;
+        }
+    }
+
+    /** Inject one normalized tap using the shell-granted instrumentation identity. */
+    void injectTap(float normalizedX, float normalizedY) throws Exception {
+        if (!Float.isFinite(normalizedX) || !Float.isFinite(normalizedY)
+            || normalizedX < 0f || normalizedX > 1f || normalizedY < 0f || normalizedY > 1f) {
+            throw new IllegalArgumentException("屏幕点击坐标超出范围");
+        }
+        Instrumentation inst = instrumentation;
+        if (inst == null) throw new IllegalStateException("特权 Instrumentation 不可用");
+        if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("点击注入不能在主线程执行");
+        WindowManager windowManager = context.getSystemService(WindowManager.class);
+        if (windowManager == null) throw new IllegalStateException("WindowManager unavailable");
+        Rect bounds = windowManager.getMaximumWindowMetrics().getBounds();
+        int width = bounds.width();
+        int height = bounds.height();
+        if (width <= 0 || height <= 0) throw new IllegalStateException("屏幕尺寸不可用");
+        float x = Math.max(0f, Math.min(width - 1f, normalizedX * width));
+        float y = Math.max(0f, Math.min(height - 1f, normalizedY * height));
+        long downTime = SystemClock.uptimeMillis();
+        MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
+        MotionEvent up = MotionEvent.obtain(downTime, downTime + 40, MotionEvent.ACTION_UP, x, y, 0);
+        down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        down.setPressure(1f);
+        up.setPressure(0f);
+        try {
+            inst.sendPointerSync(down);
+            inst.sendPointerSync(up);
+        } finally {
+            down.recycle();
+            up.recycle();
         }
     }
 

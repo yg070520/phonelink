@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -43,6 +43,34 @@ const EMPTY_FORM: ProfileFormState = {
   editingExisting: false,
 };
 
+const TAP_DRAG_THRESHOLD_PX = 10;
+
+function normalizeVideoPoint(
+  video: HTMLVideoElement,
+  clientX: number,
+  clientY: number
+): { x: number; y: number } | null {
+  const rect = video.getBoundingClientRect();
+  const videoWidth = video.videoWidth;
+  const videoHeight = video.videoHeight;
+  if (rect.width <= 0 || rect.height <= 0 || videoWidth <= 0 || videoHeight <= 0) return null;
+
+  // Matches object-fit: contain; ignores black bars outside the rendered video frame.
+  const scale = Math.min(rect.width / videoWidth, rect.height / videoHeight);
+  const renderedWidth = videoWidth * scale;
+  const renderedHeight = videoHeight * scale;
+  const left = rect.left + (rect.width - renderedWidth) / 2;
+  const top = rect.top + (rect.height - renderedHeight) / 2;
+  const localX = clientX - left;
+  const localY = clientY - top;
+  if (localX < 0 || localY < 0 || localX > renderedWidth || localY > renderedHeight) return null;
+
+  return {
+    x: Math.min(1, Math.max(0, localX / renderedWidth)),
+    y: Math.min(1, Math.max(0, localY / renderedHeight)),
+  };
+}
+
 function compareVersions(a: string, b: string): number {
   const pa = a.replace(/^v/i, '').split('.').map(n => Number.parseInt(n, 10) || 0);
   const pb = b.replace(/^v/i, '').split('.').map(n => Number.parseInt(n, 10) || 0);
@@ -70,7 +98,45 @@ function ScreenViewer({
   onClose: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [status, setStatus] = useState('正在建立只读屏幕连接…');
+  const pointerRef = useRef<{ pointerId: number; startX: number; startY: number; dragged: boolean } | null>(null);
+  const [status, setStatus] = useState('正在建立屏幕连接…');
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLVideoElement>) => {
+    if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
+    pointerRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      dragged: false,
+    };
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {}
+    event.preventDefault();
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLVideoElement>) => {
+    const pointer = pointerRef.current;
+    if (!pointer || pointer.pointerId !== event.pointerId || pointer.dragged) return;
+    if (Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY) > TAP_DRAG_THRESHOLD_PX) {
+      pointer.dragged = true;
+    }
+  };
+
+  const handlePointerEnd = (event: ReactPointerEvent<HTMLVideoElement>, cancelled: boolean) => {
+    const pointer = pointerRef.current;
+    if (!pointer || pointer.pointerId !== event.pointerId) return;
+    pointerRef.current = null;
+    try {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch {}
+    if (cancelled || pointer.dragged) return;
+    const video = videoRef.current;
+    if (!video) return;
+    const point = normalizeVideoPoint(video, event.clientX, event.clientY);
+    if (!point) return;
+    sendScreen({ t: 'screen', hostId, op: 'tap', x: point.x, y: point.y });
+  };
 
   useEffect(() => {
     const pc = new RTCPeerConnection({ iceServers });
@@ -82,11 +148,11 @@ function ScreenViewer({
     pc.ontrack = event => {
       if (cancelled || !videoRef.current) return;
       videoRef.current.srcObject = event.streams[0] ?? new MediaStream([event.track]);
-      setStatus('只读屏幕已连接');
+      setStatus('屏幕已连接，可点击画面操作');
     };
     pc.onconnectionstatechange = () => {
       if (cancelled) return;
-      if (pc.connectionState === 'connected') setStatus('只读屏幕已连接');
+      if (pc.connectionState === 'connected') setStatus('屏幕已连接，可点击画面操作');
       else if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) setStatus('屏幕连接已断开');
     };
     pc.onicecandidate = event => {
@@ -148,6 +214,7 @@ function ScreenViewer({
       pc.onconnectionstatechange = null;
       pc.close();
       if (videoRef.current) videoRef.current.srcObject = null;
+      pointerRef.current = null;
     };
   }, [hostId, hostName, iceServers, sendScreen, onScreenEvent]);
 
@@ -158,7 +225,7 @@ function ScreenViewer({
           <button type="button" className="icon-btn" aria-label="返回设置" onClick={onClose}>
             <ArrowLeft size={20} />
           </button>
-          <h1 className="page-header__title">{hostName} · 只读屏幕</h1>
+          <h1 className="page-header__title">{hostName} · 屏幕控制</h1>
         </div>
         <div className="page-header__actions">
           <span className="pill">{status}</span>
@@ -180,7 +247,21 @@ function ScreenViewer({
           autoPlay
           muted
           playsInline
-          style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#090d14' }}
+          draggable={false}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={event => handlePointerEnd(event, false)}
+          onPointerCancel={event => handlePointerEnd(event, true)}
+          onContextMenu={event => event.preventDefault()}
+          style={{
+            width: '100%',
+            height: '100%',
+            objectFit: 'contain',
+            background: '#090d14',
+            touchAction: 'none',
+            userSelect: 'none',
+            cursor: 'crosshair',
+          }}
         />
       </div>
     </div>

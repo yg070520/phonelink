@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
-/** Read-only screen WebRTC peer. It does not create or inject touch input. */
+/** Screen WebRTC peer; tap input is injected through the privileged shell bridge. */
 final class HostScreenRtc {
     private static final String TAG = "HostScreenRtc";
     private final Context context;

@@ -34,4 +34,11 @@ final class Wire {
         if (!(raw instanceof Integer || raw instanceof Long) || ((Number)raw).longValue()<min || ((Number)raw).longValue()>max) throw new IllegalArgumentException("Invalid " + key);
         return ((Number)raw).longValue();
     }
+    static double decimal(JSONObject value, String key) throws Exception {
+        Object raw = value.get(key);
+        if (!(raw instanceof Number)) throw new IllegalArgumentException(key + " must be a number");
+        double result = ((Number) raw).doubleValue();
+        if (!Double.isFinite(result)) throw new IllegalArgumentException("Invalid " + key);
+        return result;
+    }
 }

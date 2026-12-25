@@ -451,6 +451,13 @@ public final class TelephonyCore {
             if (!mode.equals("human") && !mode.equals("gpt")) throw new IllegalArgumentException("Invalid media mode");
             return args;
         }
+        if (op.equals("tap")) {
+            Wire.fields(args, "x", "y");
+            double x = Wire.decimal(args, "x");
+            double y = Wire.decimal(args, "y");
+            if (x < 0 || x > 1 || y < 0 || y > 1) throw new IllegalArgumentException("屏幕点击坐标超出范围");
+            return args;
+        }
         if (!Arrays.asList("status", "answer", "hangup", "media_stop").contains(op)) throw new IllegalArgumentException("Unknown operation");
         Wire.fields(args);
         return args;
@@ -504,6 +511,10 @@ public final class TelephonyCore {
             return json("accepted", true);
         }
         if (op.equals("media_stop")) { stopAudio(); return json("accepted", true); }
+        if (op.equals("tap")) {
+            platform.injectTap((float) Wire.decimal(args, "x"), (float) Wire.decimal(args, "y"));
+            return json("accepted", true);
+        }
         if (op.equals("switch_profile")) {
             if (!call.getString("state").equals("idle")) throw new IllegalStateException("通话进行中，禁止切换 SIM 配置");
             String targetLabel = args.optString("targetLabel", "").trim();

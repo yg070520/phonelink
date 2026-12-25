@@ -523,12 +523,22 @@ public final class HostService extends Service {
                     if (screenRtc != null) screenRtc.candidate(value.getJSONObject("candidate"));
                     return;
                 }
+                if (action.equals("tap")) {
+                    if (screenRtc == null) return;
+                    double x = value.getDouble("x");
+                    double y = value.getDouble("y");
+                    if (!Double.isFinite(x) || !Double.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) {
+                        throw new IllegalArgumentException("Invalid screen tap coordinates");
+                    }
+                    injectScreenTap(x, y);
+                    return;
+                }
                 if (action.equals("offer")) {
                     if (screenPermissionData == null) {
                         send(HostRtc.json(
                             "v", 2,
                             "t", "screen_error",
-                            "message", "请先在托管机主界面授权只读屏幕录制"
+                            "message", "请先在托管机主界面授权屏幕投屏与控制"
                         ));
                         return;
                     }
@@ -574,6 +584,32 @@ public final class HostService extends Service {
             android.util.Log.e("PhoneLinkHost", "Host protocol error", error);
             retry(generation, "协议错误：" + error.getMessage());
         }
+    }
+
+    private void injectScreenTap(double x, double y) {
+        long epoch = generation;
+        control.execute(() -> {
+            if (epoch != generation) return;
+            try {
+                IHostBridge target = bridge;
+                if (target == null) throw new IllegalStateException("Shell bridge unavailable");
+                JSONObject args = new JSONObject();
+                args.put("x", x);
+                args.put("y", y);
+                JSONObject request = HostRtc.json(
+                    "v", 1,
+                    "t", "request",
+                    "id", java.util.UUID.randomUUID().toString(),
+                    "op", "tap",
+                    "args", args
+                );
+                JSONObject result = new JSONObject(target.request(request.toString()));
+                if (!result.optBoolean("ok")) throw new IllegalStateException(result.optString("error", "点击失败"));
+            } catch (Exception error) {
+                android.util.Log.w("PhoneLinkHost", "screen tap failed", error);
+                send(HostRtc.json("v", 2, "t", "screen_error", "message", "点击失败：" + error.getMessage()));
+            }
+        });
     }
 
     private void send(JSONObject value) {

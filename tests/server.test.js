@@ -115,8 +115,10 @@ test('multi-host HTTP API, client WS auth, host WS auth and SMS isolation', asyn
     // 5. Connect simulated host demo via /ws/host
     const hostWs = new WebSocket(`ws://127.0.0.1:${port}/ws/host`);
     await new Promise(resolve => hostWs.once('open', resolve));
+    const hostEvents = [];
     hostWs.on('message', raw => {
       const msg = JSON.parse(raw.toString());
+      hostEvents.push(msg);
       if (msg.t === 'request' && msg.op === 'status') {
         hostWs.send(
           JSON.stringify({
@@ -157,6 +159,39 @@ test('multi-host HTTP API, client WS auth, host WS auth and SMS isolation', asyn
           resolve();
         } else {
           setTimeout(check, 50);
+        }
+      };
+      check();
+    });
+
+    // 5b. Client screen tap uses normalized coordinates and is forwarded only to the selected host
+    clientWs.send(JSON.stringify({ t: 'screen', hostId: 'demo', op: 'tap', x: 0.25, y: 0.75 }));
+    await new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('screen tap was not forwarded')), 2000);
+      const check = () => {
+        const tap = hostEvents.find(e => e.t === 'screen' && e.action === 'tap');
+        if (tap) {
+          clearTimeout(deadline);
+          assert.equal(tap.x, 0.25);
+          assert.equal(tap.y, 0.75);
+          resolve();
+        } else {
+          setTimeout(check, 25);
+        }
+      };
+      check();
+    });
+
+    clientWs.send(JSON.stringify({ t: 'screen', hostId: 'demo', op: 'tap', x: 1.2, y: 0.5 }));
+    await new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('invalid tap was not rejected')), 2000);
+      const check = () => {
+        const error = clientEvents.find(e => e.t === 'screen' && e.event === 'error' && e.message === '无效屏幕点击坐标');
+        if (error) {
+          clearTimeout(deadline);
+          resolve();
+        } else {
+          setTimeout(check, 25);
         }
       };
       check();
