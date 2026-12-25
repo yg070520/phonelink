@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   Battery,
   BatteryCharging,
   ChevronRight,
+  CornerUpLeft,
   Download,
   Edit2,
   LogOut,
@@ -44,6 +48,13 @@ const EMPTY_FORM: ProfileFormState = {
 };
 
 const TAP_DRAG_THRESHOLD_PX = 10;
+const SCREEN_SWIPE_DURATION_MS = 260;
+const SCREEN_SWIPES: Record<'up' | 'down' | 'left' | 'right', { x1: number; y1: number; x2: number; y2: number }> = {
+  up: { x1: 0.5, y1: 0.72, x2: 0.5, y2: 0.28 },
+  down: { x1: 0.5, y1: 0.28, x2: 0.5, y2: 0.72 },
+  left: { x1: 0.72, y1: 0.5, x2: 0.28, y2: 0.5 },
+  right: { x1: 0.28, y1: 0.5, x2: 0.72, y2: 0.5 },
+};
 
 function normalizeVideoPoint(
   video: HTMLVideoElement,
@@ -130,6 +141,14 @@ function ScreenViewer({
     const point = normalizeVideoPoint(video, event.clientX, event.clientY);
     if (!point) return;
     sendScreen({ t: 'screen', hostId, op: 'tap', x: point.x, y: point.y });
+  };
+
+  const sendSwipe = (direction: 'up' | 'down' | 'left' | 'right') => {
+    sendScreen({ t: 'screen', hostId, op: 'swipe', ...SCREEN_SWIPES[direction], durationMs: SCREEN_SWIPE_DURATION_MS });
+  };
+
+  const sendBack = () => {
+    sendScreen({ t: 'screen', hostId, op: 'back' });
   };
 
   useEffect(() => {
@@ -234,6 +253,7 @@ function ScreenViewer({
           justifyContent: 'center',
           overflow: 'hidden',
           background: '#090d14',
+          position: 'relative',
         }}
       >
         <video
@@ -256,6 +276,23 @@ function ScreenViewer({
             cursor: 'crosshair',
           }}
         />
+        <div className="screen-pad" role="group" aria-label="屏幕按键">
+          <button type="button" className="screen-pad__key screen-pad__key--up" aria-label="上滑" onClick={() => sendSwipe('up')}>
+            <ArrowUp size={20} />
+          </button>
+          <button type="button" className="screen-pad__key screen-pad__key--left" aria-label="左滑" onClick={() => sendSwipe('left')}>
+            <ArrowLeft size={20} />
+          </button>
+          <button type="button" className="screen-pad__key screen-pad__key--back" aria-label="返回键" onClick={sendBack}>
+            <CornerUpLeft size={18} />
+          </button>
+          <button type="button" className="screen-pad__key screen-pad__key--right" aria-label="右滑" onClick={() => sendSwipe('right')}>
+            <ArrowRight size={20} />
+          </button>
+          <button type="button" className="screen-pad__key screen-pad__key--down" aria-label="下滑" onClick={() => sendSwipe('down')}>
+            <ArrowDown size={20} />
+          </button>
+        </div>
       </div>
     </div>
   );

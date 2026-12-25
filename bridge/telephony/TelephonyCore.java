@@ -458,6 +458,22 @@ public final class TelephonyCore {
             if (x < 0 || x > 1 || y < 0 || y > 1) throw new IllegalArgumentException("屏幕点击坐标超出范围");
             return args;
         }
+        if (op.equals("swipe")) {
+            Wire.fields(args, "x1", "y1", "x2", "y2", "durationMs");
+            double[] coordinates = {
+                Wire.decimal(args, "x1"), Wire.decimal(args, "y1"),
+                Wire.decimal(args, "x2"), Wire.decimal(args, "y2")
+            };
+            for (double coordinate : coordinates) {
+                if (coordinate < 0 || coordinate > 1) throw new IllegalArgumentException("屏幕滑动坐标超出范围");
+            }
+            Wire.integer(args, "durationMs", 260, 50, 2000);
+            return args;
+        }
+        if (op.equals("back")) {
+            Wire.fields(args);
+            return args;
+        }
         if (!Arrays.asList("status", "answer", "hangup", "media_stop").contains(op)) throw new IllegalArgumentException("Unknown operation");
         Wire.fields(args);
         return args;
@@ -513,6 +529,17 @@ public final class TelephonyCore {
         if (op.equals("media_stop")) { stopAudio(); return json("accepted", true); }
         if (op.equals("tap")) {
             platform.injectTap((float) Wire.decimal(args, "x"), (float) Wire.decimal(args, "y"));
+            return json("accepted", true);
+        }
+        if (op.equals("swipe")) {
+            platform.injectSwipe(
+                (float) Wire.decimal(args, "x1"), (float) Wire.decimal(args, "y1"),
+                (float) Wire.decimal(args, "x2"), (float) Wire.decimal(args, "y2"),
+                Wire.integer(args, "durationMs", 260, 50, 2000));
+            return json("accepted", true);
+        }
+        if (op.equals("back")) {
+            platform.injectBack();
             return json("accepted", true);
         }
         if (op.equals("switch_profile")) {

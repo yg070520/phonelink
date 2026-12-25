@@ -533,6 +533,33 @@ public final class HostService extends Service {
                     injectScreenTap(x, y);
                     return;
                 }
+                if (action.equals("swipe")) {
+                    if (screenRtc == null) return;
+                    double x1 = value.getDouble("x1");
+                    double y1 = value.getDouble("y1");
+                    double x2 = value.getDouble("x2");
+                    double y2 = value.getDouble("y2");
+                    long durationMs = value.optLong("durationMs", 260);
+                    for (double coordinate : new double[] {x1, y1, x2, y2}) {
+                        if (!Double.isFinite(coordinate) || coordinate < 0 || coordinate > 1) {
+                            throw new IllegalArgumentException("Invalid screen swipe coordinates");
+                        }
+                    }
+                    if (durationMs < 50 || durationMs > 2000) throw new IllegalArgumentException("Invalid screen swipe duration");
+                    JSONObject args = new JSONObject();
+                    args.put("x1", x1);
+                    args.put("y1", y1);
+                    args.put("x2", x2);
+                    args.put("y2", y2);
+                    args.put("durationMs", durationMs);
+                    injectScreenInput("swipe", args);
+                    return;
+                }
+                if (action.equals("back")) {
+                    if (screenRtc == null) return;
+                    injectScreenInput("back", new JSONObject());
+                    return;
+                }
                 if (action.equals("offer")) {
                     if (screenPermissionData == null) {
                         send(HostRtc.json(
@@ -587,27 +614,36 @@ public final class HostService extends Service {
     }
 
     private void injectScreenTap(double x, double y) {
+        JSONObject args = new JSONObject();
+        try {
+            args.put("x", x);
+            args.put("y", y);
+        } catch (JSONException error) {
+            throw new IllegalStateException(error);
+        }
+        injectScreenInput("tap", args);
+    }
+
+    private void injectScreenInput(String op, JSONObject args) {
         long epoch = generation;
         control.execute(() -> {
             if (epoch != generation) return;
             try {
                 IHostBridge target = bridge;
                 if (target == null) throw new IllegalStateException("Shell bridge unavailable");
-                JSONObject args = new JSONObject();
-                args.put("x", x);
-                args.put("y", y);
                 JSONObject request = HostRtc.json(
                     "v", 1,
                     "t", "request",
                     "id", java.util.UUID.randomUUID().toString(),
-                    "op", "tap",
+                    "op", op,
                     "args", args
                 );
                 JSONObject result = new JSONObject(target.request(request.toString()));
-                if (!result.optBoolean("ok")) throw new IllegalStateException(result.optString("error", "点击失败"));
+                if (!result.optBoolean("ok")) throw new IllegalStateException(result.optString("error", "操作失败"));
             } catch (Exception error) {
-                android.util.Log.w("PhoneLinkHost", "screen tap failed", error);
-                send(HostRtc.json("v", 2, "t", "screen_error", "message", "点击失败：" + error.getMessage()));
+                android.util.Log.w("PhoneLinkHost", "screen " + op + " failed", error);
+                String label = op.equals("tap") ? "点击失败：" : op.equals("swipe") ? "滑动失败：" : "返回键失败：";
+                send(HostRtc.json("v", 2, "t", "screen_error", "message", label + error.getMessage()));
             }
         });
     }

@@ -11,6 +11,7 @@ import android.telephony.TelephonyManager;
 import android.telephony.ims.ImsManager;
 import android.telephony.ims.ImsMmTelManager;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.WindowManager;
 import java.lang.reflect.*;
@@ -343,21 +344,13 @@ final class ShellPlatform {
 
     /** Inject one normalized tap using the shell-granted instrumentation identity. */
     void injectTap(float normalizedX, float normalizedY) throws Exception {
-        if (!Float.isFinite(normalizedX) || !Float.isFinite(normalizedY)
-            || normalizedX < 0f || normalizedX > 1f || normalizedY < 0f || normalizedY > 1f) {
-            throw new IllegalArgumentException("屏幕点击坐标超出范围");
-        }
+        validateNormalized(normalizedX, normalizedY);
         Instrumentation inst = instrumentation;
         if (inst == null) throw new IllegalStateException("特权 Instrumentation 不可用");
         if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("点击注入不能在主线程执行");
-        WindowManager windowManager = context.getSystemService(WindowManager.class);
-        if (windowManager == null) throw new IllegalStateException("WindowManager unavailable");
-        Rect bounds = windowManager.getMaximumWindowMetrics().getBounds();
-        int width = bounds.width();
-        int height = bounds.height();
-        if (width <= 0 || height <= 0) throw new IllegalStateException("屏幕尺寸不可用");
-        float x = Math.max(0f, Math.min(width - 1f, normalizedX * width));
-        float y = Math.max(0f, Math.min(height - 1f, normalizedY * height));
+        Rect bounds = screenBounds();
+        float x = clampCoordinate(normalizedX * bounds.width(), bounds.width());
+        float y = clampCoordinate(normalizedY * bounds.height(), bounds.height());
         long downTime = SystemClock.uptimeMillis();
         MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
         MotionEvent up = MotionEvent.obtain(downTime, downTime + 40, MotionEvent.ACTION_UP, x, y, 0);
@@ -366,8 +359,7 @@ final class ShellPlatform {
         try {
             // Android 14 的 Instrumentation.sendPointerSync 只向本应用 UID 拥有的窗口注入，
             // 点击其他应用会被系统拒绝；UiAutomation 在 shell 侧按当前焦点窗口注入。
-            android.app.UiAutomation automation = inst.getUiAutomation(android.app.UiAutomation.FLAG_DONT_USE_ACCESSIBILITY);
-            if (automation == null) throw new IllegalStateException("UiAutomation 不可用");
+            android.app.UiAutomation automation = injectionAutomation(inst);
             if (!automation.injectInputEvent(down, true) || !automation.injectInputEvent(up, true)) {
                 throw new IllegalStateException("系统拒绝注入点击事件");
             }
@@ -375,6 +367,91 @@ final class ShellPlatform {
             down.recycle();
             up.recycle();
         }
+    }
+
+    /** Inject one normalized swipe gesture (DOWN → interpolated MOVE → UP) into the focused window. */
+    void injectSwipe(float fromX, float fromY, float toX, float toY, long durationMs) throws Exception {
+        validateNormalized(fromX, fromY);
+        validateNormalized(toX, toY);
+        if (durationMs < 50 || durationMs > 2000) throw new IllegalArgumentException("滑动时长超出范围");
+        Instrumentation inst = instrumentation;
+        if (inst == null) throw new IllegalStateException("特权 Instrumentation 不可用");
+        if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("滑动注入不能在主线程执行");
+        Rect bounds = screenBounds();
+        float startX = clampCoordinate(fromX * bounds.width(), bounds.width());
+        float startY = clampCoordinate(fromY * bounds.height(), bounds.height());
+        float endX = clampCoordinate(toX * bounds.width(), bounds.width());
+        float endY = clampCoordinate(toY * bounds.height(), bounds.height());
+        android.app.UiAutomation automation = injectionAutomation(inst);
+        long downTime = SystemClock.uptimeMillis();
+        MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, startX, startY, 0);
+        down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try {
+            if (!automation.injectInputEvent(down, true)) throw new IllegalStateException("系统拒绝注入滑动事件");
+            int steps = Math.max(8, (int) (durationMs / 16));
+            long startTime = SystemClock.uptimeMillis();
+            for (int step = 1; step <= steps; step++) {
+                float progress = step / (float) steps;
+                long wait = startTime + (long) (durationMs * progress) - SystemClock.uptimeMillis();
+                if (wait > 0) SystemClock.sleep(wait);
+                MotionEvent move = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE,
+                    startX + (endX - startX) * progress, startY + (endY - startY) * progress, 0);
+                move.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                try {
+                    if (!automation.injectInputEvent(move, true)) throw new IllegalStateException("系统拒绝注入滑动事件");
+                } finally {
+                    move.recycle();
+                }
+            }
+            SystemClock.sleep(16);
+            MotionEvent up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, endX, endY, 0);
+            up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            try {
+                if (!automation.injectInputEvent(up, true)) throw new IllegalStateException("系统拒绝注入滑动事件");
+            } finally {
+                up.recycle();
+            }
+        } finally {
+            down.recycle();
+        }
+    }
+
+    /** Inject a BACK key press into the focused window. */
+    void injectBack() throws Exception {
+        Instrumentation inst = instrumentation;
+        if (inst == null) throw new IllegalStateException("特权 Instrumentation 不可用");
+        if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("返回键注入不能在主线程执行");
+        android.app.UiAutomation automation = injectionAutomation(inst);
+        long now = SystemClock.uptimeMillis();
+        KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0);
+        KeyEvent up = new KeyEvent(now, now + 40, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0);
+        if (!automation.injectInputEvent(down, true) || !automation.injectInputEvent(up, true)) {
+            throw new IllegalStateException("系统拒绝注入返回键");
+        }
+    }
+
+    private static void validateNormalized(float x, float y) {
+        if (!Float.isFinite(x) || !Float.isFinite(y) || x < 0f || x > 1f || y < 0f || y > 1f) {
+            throw new IllegalArgumentException("屏幕坐标超出范围");
+        }
+    }
+
+    private Rect screenBounds() {
+        WindowManager windowManager = context.getSystemService(WindowManager.class);
+        if (windowManager == null) throw new IllegalStateException("WindowManager unavailable");
+        Rect bounds = windowManager.getMaximumWindowMetrics().getBounds();
+        if (bounds.width() <= 0 || bounds.height() <= 0) throw new IllegalStateException("屏幕尺寸不可用");
+        return bounds;
+    }
+
+    private static float clampCoordinate(float value, int size) {
+        return Math.max(0f, Math.min(size - 1f, value));
+    }
+
+    private static android.app.UiAutomation injectionAutomation(Instrumentation inst) {
+        android.app.UiAutomation automation = inst.getUiAutomation(android.app.UiAutomation.FLAG_DONT_USE_ACCESSIBILITY);
+        if (automation == null) throw new IllegalStateException("UiAutomation 不可用");
+        return automation;
     }
 
     /** Release accessibility UiAutomation and restore the baseline non-accessibility shell session. */

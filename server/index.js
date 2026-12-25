@@ -508,7 +508,7 @@ export function createApp(config, { enableWebRtc = true, sessionTtlMs } = {}) {
         if (msg.t === 'screen') {
           const hostId = msg.hostId;
           try {
-            if (!['offer', 'candidate', 'stop', 'tap'].includes(msg.op)) throw new Error('未知屏幕投屏操作');
+            if (!['offer', 'candidate', 'stop', 'tap', 'swipe', 'back'].includes(msg.op)) throw new Error('未知屏幕投屏操作');
             if (msg.op === 'offer') {
               if (typeof msg.sdp !== 'string' || msg.sdp.length > 65536 || !msg.sdp.startsWith('v=0')) {
                 throw new Error('无效屏幕 SDP');
@@ -527,11 +527,28 @@ export function createApp(config, { enableWebRtc = true, sessionTtlMs } = {}) {
                 throw new Error('无效屏幕点击坐标');
               }
             }
+            if (msg.op === 'swipe') {
+              for (const key of ['x1', 'y1', 'x2', 'y2']) {
+                if (
+                  typeof msg[key] !== 'number' || !Number.isFinite(msg[key]) ||
+                  msg[key] < 0 || msg[key] > 1
+                ) {
+                  throw new Error('无效屏幕滑动坐标');
+                }
+              }
+              if (
+                typeof msg.durationMs !== 'number' || !Number.isFinite(msg.durationMs) ||
+                msg.durationMs < 50 || msg.durationMs > 2000
+              ) {
+                throw new Error('无效滑动时长');
+              }
+            }
             hostManager.sendScreen(hostId, {
               action: msg.op,
               ...(msg.op === 'offer' ? { sdp: msg.sdp, iceServers: config.telephony.iceServers } : {}),
               ...(msg.op === 'candidate' ? { candidate: msg.candidate } : {}),
               ...(msg.op === 'tap' ? { x: msg.x, y: msg.y } : {}),
+              ...(msg.op === 'swipe' ? { x1: msg.x1, y1: msg.y1, x2: msg.x2, y2: msg.y2, durationMs: msg.durationMs } : {}),
             });
           } catch (error) {
             ws.send(JSON.stringify({ t: 'screen', hostId: hostId ?? '', event: 'error', message: error.message }));

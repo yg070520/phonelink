@@ -1096,6 +1096,67 @@ textarea {
   gap: 14px;
 }
 
+/* Floating swipe/back keys over the mirrored screen */
+.screen-pad {
+  position: absolute;
+  right: 14px;
+  bottom: 20px;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: repeat(3, 42px);
+  grid-template-rows: repeat(3, 42px);
+  gap: 4px;
+  touch-action: manipulation;
+}
+
+.screen-pad__key {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.42);
+  color: rgba(255, 255, 255, 0.86);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.screen-pad__key:active {
+  background: rgba(15, 23, 42, 0.72);
+  transform: scale(0.94);
+}
+
+.screen-pad__key--up {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.screen-pad__key--left {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.screen-pad__key--back {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+.screen-pad__key--right {
+  grid-column: 3;
+  grid-row: 2;
+}
+
+.screen-pad__key--down {
+  grid-column: 2;
+  grid-row: 3;
+}
+
 .chat-stream {
   flex: 1;
   padding: 14px 16px;

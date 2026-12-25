@@ -197,6 +197,43 @@ test('multi-host HTTP API, client WS auth, host WS auth and SMS isolation', asyn
       check();
     });
 
+    // 5c. Client swipe and back key are validated and forwarded to the selected host
+    clientWs.send(JSON.stringify({
+      t: 'screen', hostId: 'demo', op: 'swipe', x1: 0.5, y1: 0.7, x2: 0.5, y2: 0.3, durationMs: 260,
+    }));
+    await new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('screen swipe was not forwarded')), 2000);
+      const check = () => {
+        const swipe = hostEvents.find(e => e.t === 'screen' && e.action === 'swipe');
+        if (swipe) {
+          clearTimeout(deadline);
+          assert.equal(swipe.x1, 0.5);
+          assert.equal(swipe.y1, 0.7);
+          assert.equal(swipe.x2, 0.5);
+          assert.equal(swipe.y2, 0.3);
+          assert.equal(swipe.durationMs, 260);
+          resolve();
+        } else {
+          setTimeout(check, 25);
+        }
+      };
+      check();
+    });
+
+    clientWs.send(JSON.stringify({ t: 'screen', hostId: 'demo', op: 'back' }));
+    await new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('screen back key was not forwarded')), 2000);
+      const check = () => {
+        if (hostEvents.find(e => e.t === 'screen' && e.action === 'back')) {
+          clearTimeout(deadline);
+          resolve();
+        } else {
+          setTimeout(check, 25);
+        }
+      };
+      check();
+    });
+
     // 6. Verify demo SMS is cached and isolated from backup
     const demoSms = await (await fetch(`${baseUrl}/api/hosts/demo/sms`, { headers: { Authorization: `Bearer ${apiToken}` } })).json();
     assert.equal(demoSms.messages.length, 1);
