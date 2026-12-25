@@ -363,8 +363,6 @@ final class ShellPlatform {
         MotionEvent up = MotionEvent.obtain(downTime, downTime + 40, MotionEvent.ACTION_UP, x, y, 0);
         down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
         up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        down.setPressure(1f);
-        up.setPressure(0f);
         try {
             inst.sendPointerSync(down);
             inst.sendPointerSync(up);
