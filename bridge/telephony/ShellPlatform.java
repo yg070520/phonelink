@@ -364,8 +364,13 @@ final class ShellPlatform {
         down.setSource(InputDevice.SOURCE_TOUCHSCREEN);
         up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
         try {
-            inst.sendPointerSync(down);
-            inst.sendPointerSync(up);
+            // Android 14 的 Instrumentation.sendPointerSync 只向本应用 UID 拥有的窗口注入，
+            // 点击其他应用会被系统拒绝；UiAutomation 在 shell 侧按当前焦点窗口注入。
+            android.app.UiAutomation automation = inst.getUiAutomation(android.app.UiAutomation.FLAG_DONT_USE_ACCESSIBILITY);
+            if (automation == null) throw new IllegalStateException("UiAutomation 不可用");
+            if (!automation.injectInputEvent(down, true) || !automation.injectInputEvent(up, true)) {
+                throw new IllegalStateException("系统拒绝注入点击事件");
+            }
         } finally {
             down.recycle();
             up.recycle();
