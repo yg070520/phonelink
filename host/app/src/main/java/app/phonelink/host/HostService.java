@@ -75,6 +75,7 @@ public final class HostService extends Service {
     private final java.util.List<JSONObject> pendingIce = new java.util.ArrayList<>();
     private volatile long generation;
     private PowerManager.WakeLock wake;
+    private PowerManager.WakeLock screenWake;
     private android.database.sqlite.SQLiteDatabase journal;
     private IBinder boundBinder;
     private final IBinder.DeathRecipient bridgeDead = () -> {
@@ -120,7 +121,13 @@ public final class HostService extends Service {
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel("host", "PhoneLink 托管", NotificationManager.IMPORTANCE_LOW));
         refreshNotification();
-        wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "phonelink:host");
+        PowerManager power = getSystemService(PowerManager.class);
+        wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "phonelink:host");
+        screenWake = power.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            "phonelink:screen"
+        );
+        screenWake.setReferenceCounted(false);
 
         alarmManager = getSystemService(AlarmManager.class);
         Intent alarmIntent = new Intent(ACTION_ALARM_RECONNECT);
@@ -454,13 +461,23 @@ public final class HostService extends Service {
         updateWakeLock();
     }
 
-    /** 仅在通话音频或屏幕推流进行时持有 CPU 唤醒锁，待机时释放让系统进入休眠。 */
+    /** 仅在通话音频或屏幕推流进行时持有 CPU 唤醒锁；屏幕推流时同时点亮并保持屏幕常亮。 */
     private void updateWakeLock() {
-        if (wake == null) return;
-        try {
-            boolean needed = !stopped && (rtc != null || screenRtc != null);
+        boolean needed = !stopped && (rtc != null || screenRtc != null);
+        boolean screenNeeded = !stopped && screenRtc != null;
+        if (wake != null) try {
             if (needed && !wake.isHeld()) wake.acquire();
             else if (!needed && wake.isHeld()) wake.release();
+        } catch (Exception ignored) {
+        }
+        if (screenWake != null) try {
+            if (screenNeeded && !screenWake.isHeld()) {
+                screenWake.acquire();
+                android.util.Log.i("PhoneLinkHost", "screen wake lock acquired");
+            } else if (!screenNeeded && screenWake.isHeld()) {
+                screenWake.release();
+                android.util.Log.i("PhoneLinkHost", "screen wake lock released");
+            }
         } catch (Exception ignored) {
         }
     }
@@ -699,6 +716,7 @@ public final class HostService extends Service {
         }
         http.dispatcher().executorService().shutdown();
         if (wake != null && wake.isHeld()) wake.release();
+        if (screenWake != null && screenWake.isHeld()) screenWake.release();
         super.onDestroy();
     }
 
