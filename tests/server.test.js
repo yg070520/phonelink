@@ -234,6 +234,70 @@ test('multi-host HTTP API, client WS auth, host WS auth and SMS isolation', asyn
       check();
     });
 
+    // 5d. Client text input is validated and forwarded to the selected host
+    clientWs.send(JSON.stringify({ t: 'screen', hostId: 'demo', op: 'text', text: '你好 PhoneLink' }));
+    await new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('screen text was not forwarded')), 2000);
+      const check = () => {
+        const text = hostEvents.find(e => e.t === 'screen' && e.action === 'text');
+        if (text) {
+          clearTimeout(deadline);
+          assert.equal(text.text, '你好 PhoneLink');
+          resolve();
+        } else {
+          setTimeout(check, 25);
+        }
+      };
+      check();
+    });
+
+    clientWs.send(JSON.stringify({ t: 'screen', hostId: 'demo', op: 'text', text: '' }));
+    await new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('invalid screen text was not rejected')), 2000);
+      const check = () => {
+        const error = clientEvents.find(e => e.t === 'screen' && e.event === 'error' && e.message === '无效文本内容');
+        if (error) {
+          clearTimeout(deadline);
+          resolve();
+        } else {
+          setTimeout(check, 25);
+        }
+      };
+      check();
+    });
+
+    // 5e. Editing keys are validated and forwarded to the selected host
+    clientWs.send(JSON.stringify({ t: 'screen', hostId: 'demo', op: 'key', key: 'backspace' }));
+    await new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('screen key was not forwarded')), 2000);
+      const check = () => {
+        const key = hostEvents.find(e => e.t === 'screen' && e.action === 'key');
+        if (key) {
+          clearTimeout(deadline);
+          assert.equal(key.key, 'backspace');
+          resolve();
+        } else {
+          setTimeout(check, 25);
+        }
+      };
+      check();
+    });
+
+    clientWs.send(JSON.stringify({ t: 'screen', hostId: 'demo', op: 'key', key: 'power' }));
+    await new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('invalid screen key was not rejected')), 2000);
+      const check = () => {
+        const error = clientEvents.find(e => e.t === 'screen' && e.event === 'error' && e.message === '无效按键');
+        if (error) {
+          clearTimeout(deadline);
+          resolve();
+        } else {
+          setTimeout(check, 25);
+        }
+      };
+      check();
+    });
+
     // 6. Verify demo SMS is cached and isolated from backup
     const demoSms = await (await fetch(`${baseUrl}/api/hosts/demo/sms`, { headers: { Authorization: `Bearer ${apiToken}` } })).json();
     assert.equal(demoSms.messages.length, 1);

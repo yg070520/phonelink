@@ -593,6 +593,27 @@ public final class HostService extends Service {
                     injectScreenInput("back", new JSONObject());
                     return;
                 }
+                if (action.equals("text")) {
+                    if (screenRtc == null) return;
+                    String text = value.optString("text", "");
+                    if (text.isEmpty() || text.length() > 2000) {
+                        throw new IllegalArgumentException("Invalid screen text");
+                    }
+                    injectScreenInput("text", HostRtc.json("text", text));
+                    return;
+                }
+                if (action.equals("key")) {
+                    if (screenRtc == null) return;
+                    String key = value.optString("key", "");
+                    if (!java.util.Arrays.asList(
+                        "backspace", "enter", "delete", "tab", "escape",
+                        "arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end"
+                    ).contains(key)) {
+                        throw new IllegalArgumentException("Invalid screen key");
+                    }
+                    injectScreenInput("key", HostRtc.json("key", key));
+                    return;
+                }
                 if (action.equals("offer")) {
                     if (screenPermissionData == null) {
                         send(HostRtc.json(
@@ -676,7 +697,7 @@ public final class HostService extends Service {
                 if (!result.optBoolean("ok")) throw new IllegalStateException(result.optString("error", "操作失败"));
             } catch (Exception error) {
                 android.util.Log.w("PhoneLinkHost", "screen " + op + " failed", error);
-                String label = op.equals("tap") ? "点击失败：" : op.equals("swipe") ? "滑动失败：" : "返回键失败：";
+                String label = op.equals("tap") ? "点击失败：" : op.equals("swipe") ? "滑动失败：" : (op.equals("text") || op.equals("key")) ? "文字输入失败：" : "返回键失败：";
                 send(HostRtc.json("v", 2, "t", "screen_error", "message", label + error.getMessage()));
             }
         });

@@ -11,9 +11,11 @@ import android.telephony.TelephonyManager;
 import android.telephony.ims.ImsManager;
 import android.telephony.ims.ImsMmTelManager;
 import android.view.InputDevice;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityNodeInfo;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.function.BiConsumer;
@@ -428,6 +430,150 @@ final class ShellPlatform {
         if (!automation.injectInputEvent(down, true) || !automation.injectInputEvent(up, true)) {
             throw new IllegalStateException("系统拒绝注入返回键");
         }
+    }
+
+    /** Inject text into the focused input field; ASCII uses key events, Unicode falls back to accessibility/clipboard. */
+    void injectText(String text) throws Exception {
+        if (text == null || text.isEmpty() || text.length() > 2000) throw new IllegalArgumentException("文本长度需为 1–2000");
+        Instrumentation inst = instrumentation;
+        if (inst == null) throw new IllegalStateException("特权 Instrumentation 不可用");
+        if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("文本输入不能在主线程执行");
+        android.app.UiAutomation automation = injectionAutomation(inst);
+        KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray());
+        if (events != null && events.length > 0) {
+            for (KeyEvent event : events) {
+                try {
+                    if (!automation.injectInputEvent(event, true)) throw new IllegalStateException("系统拒绝注入文本按键");
+                } finally {
+                    event.recycle();
+                }
+            }
+            android.util.Log.i("PhoneLinkInput", "text injected via key events, chars=" + text.length());
+            return;
+        }
+        if (injectTextByAccessibility(automation, text)) {
+            android.util.Log.i("PhoneLinkInput", "text injected via accessibility, chars=" + text.length());
+            return;
+        }
+        if (injectTextByClipboard(automation, text)) {
+            android.util.Log.i("PhoneLinkInput", "text injected via clipboard, chars=" + text.length());
+            return;
+        }
+        throw new IllegalStateException("当前输入框不支持文本注入，请先点击备用机上的输入框");
+    }
+
+    /** Inject an editing/navigation key press into the focused input field. */
+    void injectKey(String key) throws Exception {
+        int keyCode;
+        switch (key) {
+            case "backspace": keyCode = KeyEvent.KEYCODE_DEL; break;
+            case "enter": keyCode = KeyEvent.KEYCODE_ENTER; break;
+            case "delete": keyCode = KeyEvent.KEYCODE_FORWARD_DEL; break;
+            case "tab": keyCode = KeyEvent.KEYCODE_TAB; break;
+            case "escape": keyCode = KeyEvent.KEYCODE_ESCAPE; break;
+            case "arrowleft": keyCode = KeyEvent.KEYCODE_DPAD_LEFT; break;
+            case "arrowright": keyCode = KeyEvent.KEYCODE_DPAD_RIGHT; break;
+            case "arrowup": keyCode = KeyEvent.KEYCODE_DPAD_UP; break;
+            case "arrowdown": keyCode = KeyEvent.KEYCODE_DPAD_DOWN; break;
+            case "home": keyCode = KeyEvent.KEYCODE_MOVE_HOME; break;
+            case "end": keyCode = KeyEvent.KEYCODE_MOVE_END; break;
+            default: throw new IllegalArgumentException("Unsupported key");
+        }
+        Instrumentation inst = instrumentation;
+        if (inst == null) throw new IllegalStateException("特权 Instrumentation 不可用");
+        if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("按键注入不能在主线程执行");
+        android.app.UiAutomation automation = injectionAutomation(inst);
+        long now = SystemClock.uptimeMillis();
+        KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0);
+        KeyEvent up = new KeyEvent(now, now + 40, KeyEvent.ACTION_UP, keyCode, 0);
+        try {
+            if (!automation.injectInputEvent(down, true) || !automation.injectInputEvent(up, true)) {
+                throw new IllegalStateException("系统拒绝注入按键");
+            }
+        } finally {
+            down.recycle();
+            up.recycle();
+        }
+    }
+
+    private boolean injectTextByAccessibility(android.app.UiAutomation automation, String text) {
+        AccessibilityNodeInfo root = null;
+        AccessibilityNodeInfo focused = null;
+        AccessibilityNodeInfo target = null;
+        try {
+            root = automation.getRootInActiveWindow();
+            if (root == null) return false;
+            focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focused != null && focused.isEditable()) target = focused;
+            else target = findEditableNode(root, 0);
+            if (target == null) return false;
+            CharSequence existing = target.getText();
+            String value = text;
+            if (existing != null && existing.length() > 0 && !target.isPassword()) {
+                value = existing.toString() + text;
+            }
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value);
+            return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (target != null && target != focused) target.recycle();
+            if (focused != null) focused.recycle();
+            if (root != null) root.recycle();
+        }
+    }
+
+    private static AccessibilityNodeInfo findEditableNode(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 12) return null;
+        if (node.isEditable() && node.isVisibleToUser()) return node;
+        int count = node.getChildCount();
+        for (int i = 0; i < count; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
+            AccessibilityNodeInfo found = findEditableNode(child, depth + 1);
+            if (found != null) return found;
+            child.recycle();
+        }
+        return null;
+    }
+
+    private boolean injectTextByClipboard(android.app.UiAutomation automation, String text) {
+        ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null) return false;
+        ClipData previous = null;
+        try {
+            previous = clipboard.getPrimaryClip();
+        } catch (Throwable ignored) {
+        }
+        try {
+            clipboard.setPrimaryClip(ClipData.newPlainText("phonelink", text));
+            long now = SystemClock.uptimeMillis();
+            KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PASTE, 0);
+            KeyEvent up = new KeyEvent(now, now + 40, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_PASTE, 0);
+            boolean ok = automation.injectInputEvent(down, true) && automation.injectInputEvent(up, true);
+            if (ok) restoreClipboard(clipboard, previous, text);
+            return ok;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void restoreClipboard(ClipboardManager clipboard, ClipData previous, String expectedText) {
+        new Thread(() -> {
+            SystemClock.sleep(1500);
+            try {
+                ClipData current = clipboard.getPrimaryClip();
+                if (current != null && current.getItemCount() > 0) {
+                    CharSequence value = current.getItemAt(0).coerceToText(context);
+                    if (value != null && expectedText.contentEquals(value)) {
+                        if (previous != null) clipboard.setPrimaryClip(previous);
+                        else clipboard.clearPrimaryClip();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }, "phonelink-clipboard-restore").start();
     }
 
     private static void validateNormalized(float x, float y) {

@@ -489,6 +489,34 @@ public final class TelephonyCore {
             Wire.fields(args);
             return args;
         }
+        if (op.equals("text")) {
+            Wire.fields(args, "text");
+            String text = Wire.string(args, "text");
+            if (text.isEmpty() || text.length() > 2000) throw new IllegalArgumentException("文本长度需为 1–2000");
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if ((c < 32 && c != '\n' && c != '\r' && c != '\t') || (c >= 127 && c <= 159)) {
+                    throw new IllegalArgumentException("Unsupported control character");
+                }
+                if (Character.isHighSurrogate(c)) {
+                    if (++i >= text.length() || !Character.isLowSurrogate(text.charAt(i))) throw new IllegalArgumentException("Invalid Unicode");
+                } else if (Character.isLowSurrogate(c)) {
+                    throw new IllegalArgumentException("Invalid Unicode");
+                }
+            }
+            return args;
+        }
+        if (op.equals("key")) {
+            Wire.fields(args, "key");
+            String key = Wire.string(args, "key");
+            if (!Arrays.asList(
+                "backspace", "enter", "delete", "tab", "escape",
+                "arrowleft", "arrowright", "arrowup", "arrowdown", "home", "end"
+            ).contains(key)) {
+                throw new IllegalArgumentException("Unsupported key");
+            }
+            return args;
+        }
         if (!Arrays.asList("status", "answer", "hangup", "media_stop").contains(op)) throw new IllegalArgumentException("Unknown operation");
         Wire.fields(args);
         return args;
@@ -555,6 +583,14 @@ public final class TelephonyCore {
         }
         if (op.equals("back")) {
             platform.injectBack();
+            return json("accepted", true);
+        }
+        if (op.equals("text")) {
+            platform.injectText(Wire.string(args, "text"));
+            return json("accepted", true);
+        }
+        if (op.equals("key")) {
+            platform.injectKey(Wire.string(args, "key"));
             return json("accepted", true);
         }
         if (op.equals("switch_profile")) {

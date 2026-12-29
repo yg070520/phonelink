@@ -18,6 +18,10 @@ const CLIENT_APK_CANDIDATES = [
   join(PROJECT_ROOT, 'client/app/build/outputs/apk/debug/app-debug.apk'),
 ];
 const CLIENT_GRADLE_PATH = join(PROJECT_ROOT, 'client/app/build.gradle');
+const SCREEN_KEY_NAMES = new Set([
+  'backspace', 'enter', 'delete', 'tab', 'escape',
+  'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'home', 'end',
+]);
 
 function readClientVersionName() {
   try {
@@ -510,7 +514,7 @@ export function createApp(config, { enableWebRtc = true, sessionTtlMs } = {}) {
         if (msg.t === 'screen') {
           const hostId = msg.hostId;
           try {
-            if (!['offer', 'candidate', 'stop', 'tap', 'swipe', 'back'].includes(msg.op)) throw new Error('未知屏幕投屏操作');
+            if (!['offer', 'candidate', 'stop', 'tap', 'swipe', 'back', 'text', 'key'].includes(msg.op)) throw new Error('未知屏幕投屏操作');
             if (msg.op === 'offer') {
               if (typeof msg.sdp !== 'string' || msg.sdp.length > 65536 || !msg.sdp.startsWith('v=0')) {
                 throw new Error('无效屏幕 SDP');
@@ -545,12 +549,24 @@ export function createApp(config, { enableWebRtc = true, sessionTtlMs } = {}) {
                 throw new Error('无效滑动时长');
               }
             }
+            if (msg.op === 'text') {
+              if (typeof msg.text !== 'string' || msg.text.length === 0 || msg.text.length > 2000) {
+                throw new Error('无效文本内容');
+              }
+            }
+            if (msg.op === 'key') {
+              if (typeof msg.key !== 'string' || !SCREEN_KEY_NAMES.has(msg.key)) {
+                throw new Error('无效按键');
+              }
+            }
             hostManager.sendScreen(hostId, {
               action: msg.op,
               ...(msg.op === 'offer' ? { sdp: msg.sdp, iceServers: config.telephony.iceServers } : {}),
               ...(msg.op === 'candidate' ? { candidate: msg.candidate } : {}),
               ...(msg.op === 'tap' ? { x: msg.x, y: msg.y } : {}),
               ...(msg.op === 'swipe' ? { x1: msg.x1, y1: msg.y1, x2: msg.x2, y2: msg.y2, durationMs: msg.durationMs } : {}),
+              ...(msg.op === 'text' ? { text: msg.text } : {}),
+              ...(msg.op === 'key' ? { key: msg.key } : {}),
             });
           } catch (error) {
             ws.send(JSON.stringify({ t: 'screen', hostId: hostId ?? '', event: 'error', message: error.message }));

@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CompositionEvent as ReactCompositionEvent,
+  type FormEvent as ReactFormEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowDown,
@@ -11,6 +19,7 @@ import {
   CornerUpLeft,
   Download,
   Edit2,
+  Keyboard,
   LogOut,
   Moon,
   Plus,
@@ -49,6 +58,21 @@ const EMPTY_FORM: ProfileFormState = {
 
 const TAP_DRAG_THRESHOLD_PX = 10;
 const SCREEN_SWIPE_DURATION_MS = 260;
+const SCREEN_TEXT_BATCH_MS = 20;
+const SCREEN_TEXT_MAX_CHARS = 2000;
+const SCREEN_SPECIAL_KEYS: Record<string, string> = {
+  Backspace: 'backspace',
+  Enter: 'enter',
+  Delete: 'delete',
+  Tab: 'tab',
+  Escape: 'escape',
+  ArrowLeft: 'arrowleft',
+  ArrowRight: 'arrowright',
+  ArrowUp: 'arrowup',
+  ArrowDown: 'arrowdown',
+  Home: 'home',
+  End: 'end',
+};
 const SCREEN_SWIPES: Record<'up' | 'down' | 'left' | 'right', { x1: number; y1: number; x2: number; y2: number }> = {
   up: { x1: 0.5, y1: 0.72, x2: 0.5, y2: 0.28 },
   down: { x1: 0.5, y1: 0.28, x2: 0.5, y2: 0.72 },
@@ -110,6 +134,11 @@ function ScreenViewer({
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const pointerRef = useRef<{ pointerId: number; startX: number; startY: number; dragged: boolean } | null>(null);
+  const keyboardRef = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
+  const committedRef = useRef(false);
+  const pendingTextRef = useRef('');
+  const flushTimerRef = useRef<number | null>(null);
   const [status, setStatus] = useState('正在建立屏幕连接…');
   const nativeApp = isNativeApp();
 
@@ -150,6 +179,138 @@ function ScreenViewer({
 
   const sendBack = () => {
     sendScreen({ t: 'screen', hostId, op: 'back' });
+  };
+
+  const sendTextNow = useCallback(
+    (text: string) => {
+      let remaining = text;
+      while (remaining.length > 0) {
+        let end = Math.min(remaining.length, SCREEN_TEXT_MAX_CHARS);
+        if (end < remaining.length) {
+          const code = remaining.charCodeAt(end - 1);
+          if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+        }
+        const chunk = remaining.slice(0, end);
+        remaining = remaining.slice(end);
+        if (chunk) sendScreen({ t: 'screen', hostId, op: 'text', text: chunk });
+      }
+    },
+    [hostId, sendScreen]
+  );
+
+  const flushPendingText = useCallback(() => {
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    const text = pendingTextRef.current;
+    pendingTextRef.current = '';
+    if (text) sendTextNow(text);
+  }, [sendTextNow]);
+
+  const queueText = useCallback(
+    (text: string) => {
+      if (!text) return;
+      pendingTextRef.current += text;
+      if (pendingTextRef.current.length >= SCREEN_TEXT_MAX_CHARS) {
+        flushPendingText();
+        return;
+      }
+      if (flushTimerRef.current === null) {
+        flushTimerRef.current = window.setTimeout(() => {
+          flushTimerRef.current = null;
+          const pending = pendingTextRef.current;
+          pendingTextRef.current = '';
+          if (pending) sendTextNow(pending);
+        }, SCREEN_TEXT_BATCH_MS);
+      }
+    },
+    [flushPendingText, sendTextNow]
+  );
+
+  const sendSpecialKey = useCallback(
+    (key: string) => {
+      flushPendingText();
+      sendScreen({ t: 'screen', hostId, op: 'key', key });
+    },
+    [flushPendingText, hostId, sendScreen]
+  );
+
+  const focusKeyboard = () => {
+    const input = keyboardRef.current;
+    if (!input) return;
+    try {
+      input.focus({ preventScroll: true });
+    } catch {
+      input.focus();
+    }
+  };
+
+  useEffect(() => {
+    focusKeyboard();
+    return () => flushPendingText();
+  }, [flushPendingText]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && target !== keyboardRef.current) {
+        const tag = target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable) return;
+      }
+      const special = SCREEN_SPECIAL_KEYS[event.key];
+      if (special) {
+        event.preventDefault();
+        sendSpecialKey(special);
+        return;
+      }
+      if (event.key.length === 1) {
+        event.preventDefault();
+        queueText(event.key);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [queueText, sendSpecialKey]);
+
+  const handleCompositionStart = () => {
+    composingRef.current = true;
+    committedRef.current = false;
+  };
+
+  const handleCompositionEnd = (event: ReactCompositionEvent<HTMLTextAreaElement>) => {
+    composingRef.current = false;
+    committedRef.current = true;
+    const text = event.data || event.currentTarget.value;
+    event.currentTarget.value = '';
+    window.setTimeout(() => {
+      committedRef.current = false;
+    }, 0);
+    if (text) queueText(text);
+  };
+
+  const handleKeyboardInput = (event: ReactFormEvent<HTMLTextAreaElement>) => {
+    const input = event.currentTarget;
+    const value = input.value;
+    const native = event.nativeEvent as InputEvent;
+    if (composingRef.current || native.isComposing) return;
+    input.value = '';
+    if (native.inputType === 'deleteContentBackward') {
+      sendSpecialKey('backspace');
+      return;
+    }
+    if (native.inputType === 'deleteContentForward') {
+      sendSpecialKey('delete');
+      return;
+    }
+    if (native.inputType === 'insertLineBreak' || native.inputType === 'insertParagraph') {
+      sendSpecialKey('enter');
+      return;
+    }
+    if (committedRef.current) return;
+    if (value) queueText(value);
   };
 
   const controlPad = (
@@ -299,7 +460,28 @@ function ScreenViewer({
         />
         {nativeApp && <div className="screen-pad-floating">{controlPad}</div>}
       </div>
-      {!nativeApp && <div className="screen-pad-bar">{controlPad}</div>}
+      <textarea
+        ref={keyboardRef}
+        className="screen-keyboard-capture"
+        aria-label="远程键盘输入"
+        autoComplete="off"
+        autoCorrect="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        tabIndex={-1}
+        onCompositionStart={handleCompositionStart}
+        onCompositionEnd={handleCompositionEnd}
+        onInput={handleKeyboardInput}
+      />
+      {!nativeApp && (
+        <div className="screen-pad-bar">
+          <button type="button" className="screen-keyboard-btn" onClick={focusKeyboard}>
+            <Keyboard size={16} />
+            唤起输入法
+          </button>
+          {controlPad}
+        </div>
+      )}
     </div>
   );
 }
