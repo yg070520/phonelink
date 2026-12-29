@@ -595,11 +595,11 @@ public final class HostService extends Service {
                 }
                 if (action.equals("text")) {
                     if (screenRtc == null) return;
-                    String text = value.optString("text", "");
-                    if (text.isEmpty() || text.length() > 2000) {
+                    String screenText = value.optString("text", "");
+                    if (screenText.isEmpty() || screenText.length() > 2000) {
                         throw new IllegalArgumentException("Invalid screen text");
                     }
-                    injectScreenInput("text", HostRtc.json("text", text));
+                    injectScreenInput("text", HostRtc.json("text", screenText));
                     return;
                 }
                 if (action.equals("key")) {

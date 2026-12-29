@@ -442,11 +442,7 @@ final class ShellPlatform {
         KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray());
         if (events != null && events.length > 0) {
             for (KeyEvent event : events) {
-                try {
-                    if (!automation.injectInputEvent(event, true)) throw new IllegalStateException("系统拒绝注入文本按键");
-                } finally {
-                    event.recycle();
-                }
+                if (!automation.injectInputEvent(event, true)) throw new IllegalStateException("系统拒绝注入文本按键");
             }
             android.util.Log.i("PhoneLinkInput", "text injected via key events, chars=" + text.length());
             return;
@@ -486,13 +482,8 @@ final class ShellPlatform {
         long now = SystemClock.uptimeMillis();
         KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0);
         KeyEvent up = new KeyEvent(now, now + 40, KeyEvent.ACTION_UP, keyCode, 0);
-        try {
-            if (!automation.injectInputEvent(down, true) || !automation.injectInputEvent(up, true)) {
-                throw new IllegalStateException("系统拒绝注入按键");
-            }
-        } finally {
-            down.recycle();
-            up.recycle();
+        if (!automation.injectInputEvent(down, true) || !automation.injectInputEvent(up, true)) {
+            throw new IllegalStateException("系统拒绝注入按键");
         }
     }
 
