@@ -26,7 +26,7 @@ public final class HostInstrumentation extends Instrumentation {
                     Bundle result=getTargetContext().getContentResolver().call(Uri.parse("content://app.phonelink.host.bridge"),"attach",null,extras);
                     if(result==null||!result.getBoolean("accepted"))throw new IllegalStateException("APK version mismatch");
                 }catch(Exception error){bridge.disconnect();android.util.Log.e("PhonePrivilege","Binder handoff failed",error);}
-                Thread.sleep(3000);
+                Thread.sleep(10000);
             }
         }catch(Throwable error){
             android.util.Log.e("PhonePrivilege","Privilege process failed",error);

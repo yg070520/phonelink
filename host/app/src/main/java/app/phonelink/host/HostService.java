@@ -23,7 +23,8 @@ public final class HostService extends Service {
     static volatile boolean running;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService control = Executors.newSingleThreadExecutor();
-    private final OkHttpClient http = new OkHttpClient.Builder().pingInterval(45, TimeUnit.SECONDS).build();
+    // 服务端每 45 秒发一次 WebSocket ping，这里只需保留一个很长的兜底心跳，避免额外唤醒射频。
+    private final OkHttpClient http = new OkHttpClient.Builder().pingInterval(5, TimeUnit.MINUTES).build();
     private volatile IHostBridge bridge;
     private volatile WebSocket socket;
     private volatile HostRtc rtc;
@@ -67,7 +68,7 @@ public final class HostService extends Service {
         public void run() {
             if (stopped) return;
             bindBridge();
-            main.postDelayed(this, 5000);
+            if (bridge == null || binding) main.postDelayed(this, 5000);
         }
     };
     private final HostCapture capture = new HostCapture(PhonePcm::capture, PhonePcm::clear);
@@ -120,7 +121,6 @@ public final class HostService extends Service {
         manager.createNotificationChannel(new NotificationChannel("host", "PhoneLink 托管", NotificationManager.IMPORTANCE_LOW));
         refreshNotification();
         wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "phonelink:host");
-        wake.acquire();
 
         alarmManager = getSystemService(AlarmManager.class);
         Intent alarmIntent = new Intent(ACTION_ALARM_RECONNECT);
@@ -217,6 +217,8 @@ public final class HostService extends Service {
         bridgeState = reason;
         disconnect();
         refreshNotification();
+        main.removeCallbacks(checkBridge);
+        main.postDelayed(checkBridge, 5000);
     }
 
     private void connect() {
@@ -449,6 +451,18 @@ public final class HostService extends Service {
                 } catch (Exception ignored) {}
             });
         }
+        updateWakeLock();
+    }
+
+    /** 仅在通话音频或屏幕推流进行时持有 CPU 唤醒锁，待机时释放让系统进入休眠。 */
+    private void updateWakeLock() {
+        if (wake == null) return;
+        try {
+            boolean needed = !stopped && (rtc != null || screenRtc != null);
+            if (needed && !wake.isHeld()) wake.acquire();
+            else if (!needed && wake.isHeld()) wake.release();
+        } catch (Exception ignored) {
+        }
     }
 
     private void message(String text) {
@@ -497,6 +511,7 @@ public final class HostService extends Service {
                         event -> { if (epoch == generation) send(event); },
                         status -> { if (epoch == generation) media = status; }
                     );
+                    updateWakeLock();
                 }
                 rtc.offer(value.getString("sdp"), value.getJSONArray("iceServers"));
                 for (JSONObject item : pendingIce) rtc.candidate(item);
@@ -517,6 +532,7 @@ public final class HostService extends Service {
                     HostScreenRtc previous = screenRtc;
                     screenRtc = null;
                     if (previous != null) previous.close();
+                    updateWakeLock();
                     return;
                 }
                 if (action.equals("candidate")) {
@@ -579,6 +595,7 @@ public final class HostService extends Service {
                             status -> { if (epoch == generation) media = status; }
                         );
                         screenRtc = next;
+                        updateWakeLock();
                     }
                     next.offer(value.getString("sdp"), value.getJSONArray("iceServers"));
                     return;

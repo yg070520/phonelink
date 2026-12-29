@@ -491,17 +491,20 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
       const watermark = store.getMeta(entry.id, 'smsAfterId');
       const isInitial = watermark === null;
       let afterId = isInitial ? Math.max(0, status.highestSmsId - 50) : Number(watermark);
-      for (;;) {
-        const page = await transport.request(entry.id, 'history', { afterId, limit: 100 });
-        for (const row of page.messages) {
-          storeSms(entry, row, !isInitial);
-          afterId = Math.max(afterId, row.id);
+      // 新短信由托管端事件实时推送；仅在首次同步或水位落后时才拉取历史，避免每次轮询都查询手机短信库。
+      if (isInitial || force || status.highestSmsId > afterId) {
+        for (;;) {
+          const page = await transport.request(entry.id, 'history', { afterId, limit: 100 });
+          for (const row of page.messages) {
+            storeSms(entry, row, !isInitial);
+            afterId = Math.max(afterId, row.id);
+          }
+          store.setMeta(entry.id, 'smsAfterId', afterId);
+          if (!page.nextId) break;
         }
-        store.setMeta(entry.id, 'smsAfterId', afterId);
-        if (!page.nextId) break;
-      }
-      if (isInitial && status.highestSmsId > afterId) {
-        store.setMeta(entry.id, 'smsAfterId', status.highestSmsId);
+        if (isInitial && status.highestSmsId > afterId) {
+          store.setMeta(entry.id, 'smsAfterId', status.highestSmsId);
+        }
       }
       if (entry.state.call.at && entry.state.call.at > status.call.at) {
         status.call = entry.state.call;
@@ -547,7 +550,7 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
     for (const entry of hosts.values()) {
       if (transport.available(entry.id) && !entry.switching) void refreshHost(entry);
     }
-  }, 10000);
+  }, 60000);
   refreshTimer.unref();
 
   // Initialize profile views even before host connects
@@ -828,6 +831,12 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
 
     attachHost(socket) {
       transport.attach(socket);
+    },
+
+    refreshAll() {
+      for (const entry of hosts.values()) {
+        if (transport.available(entry.id) && !entry.switching) void refreshHost(entry);
+      }
     },
 
     start() {

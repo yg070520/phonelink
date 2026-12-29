@@ -1,6 +1,7 @@
 import android.app.PendingIntent;
 import android.content.*;
 import android.database.Cursor;
+import android.database.ContentObserver;
 import android.net.Uri;
 import android.os.*;
 import android.telecom.PhoneAccountHandle;
@@ -49,6 +50,15 @@ public final class TelephonyCore {
         lastSms = highestSms();
         IntentFilter incoming = new IntentFilter("android.provider.Telephony.SMS_RECEIVED");
         receivers.add(platform.receive(incoming, (intent, result) -> worker.schedule(this::pollSms, 300, TimeUnit.MILLISECONDS)));
+        try {
+            ContentObserver smsObserver = new ContentObserver(main) {
+                @Override public void onChange(boolean selfChange) {
+                    worker.schedule(TelephonyCore.this::pollSms, 300, TimeUnit.MILLISECONDS);
+                }
+            };
+            platform.context.getContentResolver().registerContentObserver(Uri.parse("content://sms"), true, smsObserver);
+            receivers.add(smsObserver);
+        } catch (Throwable ignored) {}
         phone.listen(new PhoneStateListener() {
             @Override public void onCallStateChanged(int value, String number) {
                 synchronized (signals) { signals.coarse(value, number); call = callSnapshot(); }
@@ -56,8 +66,8 @@ public final class TelephonyCore {
             }
         }, PhoneStateListener.LISTEN_CALL_STATE);
         syncPreciseListeners();
-        worker.scheduleWithFixedDelay(this::pollSms, 2, 2, TimeUnit.SECONDS);
-        worker.scheduleWithFixedDelay(this::audioDiagnostics, 1, 1, TimeUnit.SECONDS);
+        // 新短信由广播/ContentObserver 触发，这里只做低频兜底扫描，避免待机时每 2 秒查询数据库。
+        worker.scheduleWithFixedDelay(this::pollSms, 60, 60, TimeUnit.SECONDS);
     }
 
     /** Ensure every active subscription has its own precise call state listener (multi-SIM safe). */
@@ -192,7 +202,12 @@ public final class TelephonyCore {
             CallAudio stream = new CallAudio(platform.context, this::pcm, reason -> { stopAudio(); emit("media", json("active", false, "error", reason)); }, () -> call.optString("foreground").equals("active"));
             audio = stream;
             try { stream.start(); } catch (Exception error) { stopAudio(); throw error; }
+            scheduleAudioDiagnostics(stream);
         }
+    }
+
+    private void scheduleAudioDiagnostics(CallAudio stream) {
+        worker.schedule(() -> audioDiagnostics(stream), 1, TimeUnit.SECONDS);
     }
 
     synchronized void emit(String event, JSONObject data) {
@@ -675,11 +690,13 @@ public final class TelephonyCore {
 
     public void disconnect() { events = null; stopAudio(); }
 
-    void audioDiagnostics() {
-        CallAudio stream = audio;
-        if (stream == null || !stream.running) return;
-        double[] d = stream.counters.snapshot();
-        emit("media_diagnostics", json("receivedFrames", (long) d[0], "receivedNonSilent", (long) d[1], "writtenFrames", (long) d[2], "writtenNonSilent", (long) d[3], "queueDrops", (long) d[4], "receivedLevel", d[5], "writtenLevel", d[6], "gate", stream.gate, "mode", stream.mode, "route", stream.route, "output", stream.output, "outputFlags", stream.outputFlags, "profileVerified", stream.profileVerified, "session", stream.sessionId, "txReopens", stream.txReopens));
+    void audioDiagnostics(CallAudio stream) {
+        if (audio != stream || !stream.running) return;
+        try {
+            double[] d = stream.counters.snapshot();
+            emit("media_diagnostics", json("receivedFrames", (long) d[0], "receivedNonSilent", (long) d[1], "writtenFrames", (long) d[2], "writtenNonSilent", (long) d[3], "queueDrops", (long) d[4], "receivedLevel", d[5], "writtenLevel", d[6], "gate", stream.gate, "mode", stream.mode, "route", stream.route, "output", stream.output, "outputFlags", stream.outputFlags, "profileVerified", stream.profileVerified, "session", stream.sessionId, "txReopens", stream.txReopens));
+        } catch (Exception ignored) {}
+        if (audio == stream && stream.running) scheduleAudioDiagnostics(stream);
     }
 
     void stopAudio() {

@@ -392,6 +392,8 @@ export function createApp(config, { enableWebRtc = true, sessionTtlMs } = {}) {
   });
 
   function sendClientReady(ws) {
+    // 打开主力机页面时按需刷新一次主机状态，平时由托管端事件推送，无需高频轮询。
+    hostManager.refreshAll();
     ws.send(
       JSON.stringify({
         t: 'ready',
