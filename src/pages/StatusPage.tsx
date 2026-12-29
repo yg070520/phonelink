@@ -144,6 +144,7 @@ function ScreenViewer({
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLVideoElement>) => {
     if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
+    if (event.pointerType === 'mouse') focusKeyboard();
     pointerRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -247,7 +248,7 @@ function ScreenViewer({
   };
 
   useEffect(() => {
-    focusKeyboard();
+    if (window.matchMedia?.('(pointer: fine)').matches) focusKeyboard();
     return () => flushPendingText();
   }, [flushPendingText]);
 
@@ -314,7 +315,7 @@ function ScreenViewer({
   };
 
   const controlPad = (
-    <div className="screen-pad" role="group" aria-label="屏幕按键">
+    <div className="screen-pad" role="group" aria-label="屏幕按键" onMouseDown={event => event.preventDefault()}>
       <button type="button" className="screen-pad__key screen-pad__key--up" aria-label="上滑" onClick={() => sendSwipe('up')}>
         <ArrowUp size={20} />
       </button>
@@ -475,7 +476,12 @@ function ScreenViewer({
       />
       {!nativeApp && (
         <div className="screen-pad-bar">
-          <button type="button" className="screen-keyboard-btn" onClick={focusKeyboard}>
+          <button
+            type="button"
+            className="screen-keyboard-btn"
+            onMouseDown={event => event.preventDefault()}
+            onClick={focusKeyboard}
+          >
             <Keyboard size={16} />
             唤起输入法
           </button>
