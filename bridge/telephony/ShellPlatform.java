@@ -344,6 +344,43 @@ final class ShellPlatform {
         }
     }
 
+    /**
+     * AOSP/LineageOS 14 KeyguardViewMediator wakes the display ~5 s after screen-off when the lock
+     * screen is disabled and Doze/AOD is active: doKeyguardLocked() -> hideLocked() -> handleHide()
+     * observes mAodShowing=true and calls wakeUp(WAKE_REASON_GESTURE). Disabling every input to
+     * AmbientDisplayConfiguration.enabled() makes DreamManagerService skip the Doze component, so
+     * DozeService never starts and mAodShowing stays false.
+     */
+    void disableDozeWakeLoopWhenLockScreenDisabled() {
+        try {
+            Class<?> lockPatternUtilsClass = Class.forName("com.android.internal.widget.LockPatternUtils");
+            Object lockPatternUtils = lockPatternUtilsClass.getConstructor(Context.class).newInstance(context);
+            boolean lockScreenDisabled = (Boolean) lockPatternUtilsClass
+                .getMethod("isLockScreenDisabled", int.class)
+                .invoke(lockPatternUtils, android.os.Process.myUserId());
+            if (!lockScreenDisabled) return;
+            String[] keys = {
+                "doze_enabled", "doze_always_on",
+                "doze_pick_up_gesture", "doze_pulse_on_long_press", "doze_pulse_on_double_tap",
+                "doze_wake_screen_gesture", "doze_wake_display_gesture",
+                "doze_tap_gesture", "doze_quick_pickup_gesture"
+            };
+            ContentResolver resolver = context.getContentResolver();
+            boolean changed = false;
+            for (String key : keys) {
+                if (android.provider.Settings.Secure.getInt(resolver, key, 1) != 0) {
+                    android.provider.Settings.Secure.putInt(resolver, key, 0);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                android.util.Log.i("PhoneLinkHost", "disabled ambient/doze display for disabled lock screen");
+            }
+        } catch (Throwable error) {
+            android.util.Log.w("PhoneLinkHost", "ambient/doze workaround skipped", error);
+        }
+    }
+
     /** Inject one normalized tap using the shell-granted instrumentation identity. */
     void injectTap(float normalizedX, float normalizedY) throws Exception {
         validateNormalized(normalizedX, normalizedY);

@@ -68,6 +68,7 @@ public final class TelephonyCore {
         syncPreciseListeners();
         // 新短信由广播/ContentObserver 触发，这里只做低频兜底扫描，避免待机时每 2 秒查询数据库。
         worker.scheduleWithFixedDelay(this::pollSms, 60, 60, TimeUnit.SECONDS);
+        platform.disableDozeWakeLoopWhenLockScreenDisabled();
     }
 
     /** Ensure every active subscription has its own precise call state listener (multi-SIM safe). */
